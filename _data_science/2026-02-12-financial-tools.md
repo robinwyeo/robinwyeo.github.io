@@ -1,6 +1,7 @@
 ---
 title: "A financial analysis dashboard for evaluating stocks and funds"
 date: 2026-02-12
+published: false
 tags:
   - finance
   - factor investing
