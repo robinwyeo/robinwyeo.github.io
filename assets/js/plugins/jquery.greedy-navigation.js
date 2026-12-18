@@ -14,16 +14,22 @@ var breaks = [];
 
 function updateNav() {
 
-  var availableSpace = $btn.hasClass('hidden') ? $nav.width() : $nav.width() - $btn.width() - 30;
+  var width = $nav.width();
+  if (!width) return;
+  var availableSpace = $btn.hasClass('hidden') ? width : width - $btn.width() - 30;
 
   // The visible list is overflowing the nav
   if($vlinks.width() > availableSpace) {
+
+    // The site title stays visible even if the viewport temporarily collapses.
+    var $last = $vlinks.children('*:not(.masthead__menu-item--lg)').last();
+    if (!$last.length) return;
 
     // Record the width of the list
     breaks.push($vlinks.width());
 
     // Move item to the hidden list
-    $vlinks.children('*:not(.masthead__menu-item--lg)').last().prependTo($hlinks);
+    $last.prependTo($hlinks);
 
     // Show the dropdown btn
     if($btn.hasClass('hidden')) {
@@ -33,8 +39,8 @@ function updateNav() {
   // The visible list is not overflowing
   } else {
 
-    // There is space for another item in the nav
-    if(availableSpace > breaks[breaks.length-1]) {
+    // A single resize can restore the full width after a temporary collapse.
+    while(availableSpace > breaks[breaks.length-1]) {
 
       // Move the item to the visible list
       $hlinks.children().first().appendTo($vlinks);

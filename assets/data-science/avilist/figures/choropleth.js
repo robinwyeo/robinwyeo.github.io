@@ -11,8 +11,7 @@ async function renderBirdMap(id, data, layout, config) {
   let current = "";
 
   // Wrap the existing title around the toolbar, including long family names.
-  function heading() {
-    const width = graph.clientWidth;
+  function heading(width) {
     const size = width < 550 ? 14 : 16;
     const text = current ? "Species per country — " + current + " (eBird × AviList)" : original;
     const lines = [""];
@@ -35,11 +34,10 @@ async function renderBirdMap(id, data, layout, config) {
     };
   }
 
-  function colorbar() {
-    const width = graph.clientWidth;
+  function colorbar(width) {
     return {
       ...data[0].colorbar, thickness: width < 550 ? 10 : 15,
-      len: Math.min(0.86, width / 960), outlinewidth: 0,
+      len: Math.max(0.25, Math.min(0.86, width / 960)), outlinewidth: 0,
       tickformat: ",.0f", tickfont: {size: 11}, xpad: 4,
       title: { ...data[0].colorbar.title, font: {size: 12} }
     };
@@ -51,11 +49,9 @@ async function renderBirdMap(id, data, layout, config) {
     font: {family: font, size: 13, color: "#1e3346"}
   };
   Object.assign(layout.geo, {
-    coastlinecolor: "#8596a1", coastlinewidth: 0.5,
+    uirevision: "avilist-map", coastlinecolor: "#8596a1", coastlinewidth: 0.5,
     showocean: true, oceancolor: "#f2f7fa", landcolor: "#e6e6e6"
   });
-  Object.assign(layout, heading());
-  data[0].colorbar = colorbar();
   data[0].marker.line.width = 0.55;
   // Keep the built-in pan, selection, reset and export controls. Leave wheel
   // scrolling to the article until the reader engages the map.
@@ -65,9 +61,49 @@ async function renderBirdMap(id, data, layout, config) {
       event.stopImmediatePropagation();
     }
   }, { capture: true, passive: true });
-  const ready = Plotly.newPlot(graph, data, layout, {
-    ...config, scrollZoom: true, displaylogo: false, displayModeBar: true
-  });
+  // The map and its colorbar must resize together, under a single observer.
+  // Never autosize while the iframe is hidden or too small for the scale.
+  const minWidth = 160;
+  let renderedWidth = 0, renderedLabel, drawing = false;
+  async function draw() {
+    if (drawing) return;
+    drawing = true;
+    try {
+      while (graph.clientWidth >= minWidth &&
+             (graph.clientWidth !== renderedWidth || current !== renderedLabel)) {
+        const width = graph.clientWidth;
+        const label = current;
+        const bar = colorbar(width);
+        const z = payload[label || "All families"];
+        // Integer ticks avoid duplicate labels for families with very few species.
+        const small = Math.max(...z) <= 5;
+        const view = { ...heading(width), width };
+        if (!renderedWidth) {
+          Object.assign(layout, view);
+          data[0].colorbar = bar;
+          if (label) {
+            data[0].z = z;
+            if (small) Object.assign(bar, {dtick: 1, tickmode: "linear"});
+          }
+          await Plotly.newPlot(graph, data, layout, {
+            ...config, responsive: false, scrollZoom: true, displaylogo: false, displayModeBar: true
+          });
+        } else {
+          const changes = {"colorbar.len": bar.len, "colorbar.thickness": bar.thickness};
+          if (label !== renderedLabel) {
+            changes.z = [z];
+            changes["colorbar.dtick"] = small ? 1 : null;
+            changes["colorbar.tickmode"] = small ? "linear" : "auto";
+          }
+          await Plotly.update(graph, changes, view, [0]);
+        }
+        renderedWidth = width;
+        renderedLabel = label;
+      }
+    } finally {
+      drawing = false;
+    }
+  }
 
   const clear = document.createElement("button");
   clear.type = "button";
@@ -82,16 +118,7 @@ async function renderBirdMap(id, data, layout, config) {
     clear.hidden = !label;
     if (current === label) return;
     current = label;
-    ready.then(() => {
-      if (current !== label) return;
-      // Counts are integers. Avoid repeating fractional ticks for small families.
-      const z = payload[label || "All families"];
-      const max = Math.max(...z);
-      Plotly.update(graph, {
-        z: [z], "colorbar.dtick": max <= 5 ? 1 : null,
-        "colorbar.tickmode": max <= 5 ? "linear" : "auto"
-      }, heading(), [0]);
-    });
+    draw();
   }
 
   const picker = bindFamilyPicker(input, panel, Object.keys(payload), select);
@@ -104,14 +131,12 @@ async function renderBirdMap(id, data, layout, config) {
     picker.close();
   });
 
-  await ready;
-  let width = graph.clientWidth;
+  let timer;
   new ResizeObserver(() => {
-    if (width === graph.clientWidth) return;
-    width = graph.clientWidth;
-    const bar = colorbar();
-    Plotly.update(graph, {
-      "colorbar.len": bar.len, "colorbar.thickness": bar.thickness
-    }, heading(), [0]);
+    clearTimeout(timer);
+    if (graph.clientWidth >= minWidth && (graph.clientWidth !== renderedWidth || current !== renderedLabel)) {
+      timer = setTimeout(draw, 80);
+    }
   }).observe(graph);
+  await draw();
 }

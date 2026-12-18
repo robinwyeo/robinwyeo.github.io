@@ -3,6 +3,7 @@ function bindFamilyPicker(input, panel, labels, onSelect, onUndo) {
   "use strict";
   const all = "All families";
   const families = labels.filter(label => label !== all).sort((a, b) => a.localeCompare(b));
+  const choices = [all, ...families].map(label => ({ label, text: label.toLowerCase() }));
   const tree = !!input.closest(".phylo-family-picker");
   let committed = input.value;
   let visible = [];
@@ -13,7 +14,8 @@ function bindFamilyPicker(input, panel, labels, onSelect, onUndo) {
     input.setAttribute("aria-expanded", "false");
     input.removeAttribute("aria-activedescendant");
     input.removeAttribute("aria-invalid");
-    input.value = committed;
+    if (input.value !== committed) input.value = committed;
+    input.scrollLeft = 0;
     active = -1;
   }
 
@@ -21,34 +23,51 @@ function bindFamilyPicker(input, panel, labels, onSelect, onUndo) {
     committed = label;
     close();
     input.setSelectionRange(0, 0);
-    input.scrollLeft = 0;
+  }
+
+  function pageIndex(direction) {
+    // Rows may wrap to several lines on narrow screens.
+    const edge = direction < 0 ? 0 : visible.length - 1;
+    let index = Math.max(0, active);
+    const start = panel.children[index].offsetTop;
+    const distance = panel.clientHeight;
+    while (index !== edge && Math.abs(panel.children[index].offsetTop - start) < distance) index += direction;
+    return index;
   }
 
   function highlight(index) {
     if (!visible.length) return;
+    // Measure before updating selection to avoid a forced reflow on every arrow key.
+    const top = panel.scrollTop;
+    const height = panel.clientHeight;
+    index = (index + visible.length) % visible.length;
+    const row = panel.children[index];
+    const rowTop = row.offsetTop;
+    const bottom = rowTop + row.offsetHeight;
     if (active >= 0) panel.children[active].setAttribute("aria-selected", "false");
-    active = (index + visible.length) % visible.length;
-    const row = panel.children[active];
+    active = index;
     row.setAttribute("aria-selected", "true");
     input.setAttribute("aria-activedescendant", row.id);
     // Keep keyboard navigation inside the suggestions without moving the article.
-    if (row.offsetTop < panel.scrollTop) panel.scrollTop = row.offsetTop;
-    const bottom = row.offsetTop + row.offsetHeight;
-    if (bottom > panel.scrollTop + panel.clientHeight) panel.scrollTop = bottom - panel.clientHeight;
+    if (rowTop < top) panel.scrollTop = rowTop;
+    else if (bottom > top + height) panel.scrollTop = bottom - height;
   }
 
   function open() {
     const query = input.value === committed ? "" : input.value.trim().toLowerCase();
-    const pos = label => label.toLowerCase().indexOf(query);
-    const matches = [all, ...families].filter(label => pos(label) !== -1);
-    if (query) matches.sort((a, b) => pos(a) - pos(b));
+    const matches = [];
+    for (const {label, text} of choices) {
+      const start = text.indexOf(query);
+      if (start >= 0) matches.push({label, start});
+    }
+    if (query) matches.sort((a, b) => a.start - b.start);
     visible = matches.slice(0, query ? 80 : 23);
     active = -1;
-    panel.replaceChildren();
+    const rows = document.createDocumentFragment();
     input.removeAttribute("aria-activedescendant");
     input.setAttribute("aria-invalid", String(!visible.length));
 
-    visible.forEach((label, index) => {
+    visible.forEach(({label, start}, index) => {
       const row = document.createElement("div");
       row.id = panel.id + "-" + index;
       row.dataset.index = index;
@@ -56,14 +75,13 @@ function bindFamilyPicker(input, panel, labels, onSelect, onUndo) {
       row.setAttribute("aria-selected", "false");
       row.className = tree ? "phylo-suggest-row" : "geo-suggest-row";
       if (query) {
-        const start = pos(label);
         const mark = document.createElement("mark");
         mark.textContent = label.slice(start, start + query.length);
         row.append(label.slice(0, start), mark, label.slice(start + query.length));
       } else {
         row.textContent = label;
       }
-      panel.append(row);
+      rows.append(row);
     });
 
     const more = matches.length - visible.length;
@@ -73,8 +91,9 @@ function bindFamilyPicker(input, panel, labels, onSelect, onUndo) {
       footer.textContent = !visible.length ? "No matching families" : query
         ? "…" + more + " more matches — refine your search"
         : "…and " + more + " more families — keep typing to search";
-      panel.append(footer);
+      rows.append(footer);
     }
+    panel.replaceChildren(rows);
     panel.style.display = visible.length || !tree ? "block" : "none";
     input.setAttribute("aria-expanded", String(panel.style.display === "block"));
     panel.scrollTop = 0;
@@ -83,7 +102,7 @@ function bindFamilyPicker(input, panel, labels, onSelect, onUndo) {
   panel.addEventListener("mousedown", event => event.preventDefault());
   panel.addEventListener("click", event => {
     const row = event.target.closest('[role="option"]');
-    if (row) onSelect(visible[row.dataset.index]);
+    if (row && panel.contains(row)) onSelect(visible[row.dataset.index].label);
   });
   input.addEventListener("focus", () => {
     open();
@@ -95,7 +114,8 @@ function bindFamilyPicker(input, panel, labels, onSelect, onUndo) {
   });
   // Typing immediately after Enter starts a fresh search.
   input.addEventListener("beforeinput", event => {
-    if (committed && input.value === committed && event.inputType.startsWith("insert")) input.select();
+    if (!event.isComposing && committed && input.value === committed &&
+        (event.inputType.startsWith("insert") || event.inputType === "deleteContentBackward")) input.select();
   });
   input.addEventListener("input", open);
   input.addEventListener("blur", close);
@@ -106,17 +126,20 @@ function bindFamilyPicker(input, panel, labels, onSelect, onUndo) {
         ((key === "Backspace" && !input.value) ||
          ((event.metaKey || event.ctrlKey) && key.toLowerCase() === "z" && input.value === committed))) {
       if (onUndo()) event.preventDefault();
-    } else if (key === "Escape") {
+    } else if (key === "Escape" || (key === "ArrowUp" && event.altKey)) {
       event.preventDefault();
       close();
-    } else if (key === "ArrowDown" || key === "ArrowUp") {
+    } else if ((key === "ArrowDown" || key === "ArrowUp") && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
       event.preventDefault();
       if (panel.style.display !== "block") open();
       highlight(key === "ArrowDown" ? active + 1 : active < 0 ? -1 : active - 1);
+    } else if ((key === "PageUp" || key === "PageDown") && panel.style.display === "block" && visible.length) {
+      event.preventDefault();
+      highlight(pageIndex(key === "PageUp" ? -1 : 1));
     } else if (key === "Enter" && !event.repeat && panel.style.display === "block" && visible.length) {
       event.preventDefault();
-      const first = input.value === committed && committed ? committed : visible[0];
-      onSelect(active < 0 ? first : visible[active]);
+      const first = input.value === committed && committed ? committed : visible[0].label;
+      onSelect(active < 0 ? first : visible[active].label);
     }
   });
 

@@ -1,7 +1,14 @@
 (function () {
   "use strict";
 
+  // The same asset also runs the seeded simulation in a dedicated worker.
+  if (typeof window === "undefined") {
+    self.onmessage = ({data}) => self.postMessage(calculate(data.config, data.n));
+    return;
+  }
+
   if (window.renderCLTInteractivePlot) return;
+  const source = document.currentScript?.src;
 
   function addStyles() {
     if (document.getElementById("clt-widget-styles")) return;
@@ -33,12 +40,13 @@
       .clt-widget__plot { flex:1; min-height:0; position:relative }
       .clt-widget__plot svg {
         display:block; width:100%; height:100%; fill:#506679; cursor:crosshair;
-        touch-action:pan-y pinch-zoom; font-variant-numeric:tabular-nums;
+        touch-action:pan-y pinch-zoom; user-select:none; font-variant-numeric:tabular-nums;
       }
+      .clt-widget__plot svg > * { pointer-events:none }
       .clt-widget__legend { display:flex; flex-wrap:wrap; justify-content:center; column-gap:8px }
       .clt-widget__legend button {
         display:flex; align-items:center; gap:7px; font:inherit; font-weight:500; appearance:none; color:inherit;
-        padding:7px 8px; min-height:34px; background:none; border:0; border-radius:5px; cursor:pointer;
+        padding:7px 8px; min-height:34px; background:#f2f6f8; border:0; border-radius:5px; cursor:pointer;
       }
       .clt-widget__legend button::before {
         content:""; width:22px; height:10px; border-radius:2px; background:var(--clt-fill);
@@ -46,12 +54,13 @@
       .clt-widget__legend button:last-child::before {
         height:0; border-top:2px dashed #1e3346; border-radius:0; background:none;
       }
-      .clt-widget__legend button[aria-pressed=false] { color:#647787; text-decoration:line-through }
+      .clt-widget__legend button[aria-pressed=false] { background:none; color:#506679; text-decoration:line-through }
       .clt-widget__legend button[aria-pressed=false]::before { opacity:.4 }
-      .clt-widget__legend button:hover { background:#edf5f6 }
+      .clt-widget__legend button:hover, .clt-widget__legend button:focus-visible { background:#e4f4f1 }
+      .clt-widget__legend button:active { background:#cce9e4 }
       .clt-widget :focus-visible { outline:2px solid var(--clt-accent); outline-offset:2px }
       .clt-widget__tip {
-        position:absolute; pointer-events:none; width:max-content; max-width:100%; box-sizing:border-box;
+        position:absolute; pointer-events:none; width:236px; max-width:100%; box-sizing:border-box;
         padding:9px 12px; border-radius:7px; color:white; background:#1e3346;
         box-shadow:0 3px 12px #1e334626; font-variant-numeric:tabular-nums;
       }
@@ -177,6 +186,12 @@
     return values;
   }
 
+  function calculate(config, n) {
+    const values = simulate(config, n);
+    const range = config.distribution === "dice" && n === 1 ? [0.5, 6.5] : null;
+    return {n, hist:buildHistogram(values, config.bins || 60, range), trials:values.length};
+  }
+
   // Choose legible tick intervals without changing the simulated range.
   function tickStep(span, target) {
     const raw = span / target;
@@ -199,22 +214,23 @@
 
     const bins = config.bins || 60;
     container.innerHTML = `
-      <div class="clt-widget">
+      <div class="clt-widget" role="group">
         <div class="clt-widget__controls">
-          <label for="${containerId}-slider"><strong>Sample size n:</strong> <span id="${containerId}-value"></span></label>
-          <input id="${containerId}-slider" type="range" min="1" max="250" step="1">
+          <label for="${containerId}-slider"><strong>Sample size n:</strong> <span id="${containerId}-value" aria-hidden="true"></span></label>
+          <input id="${containerId}-slider" type="range" min="1" max="250" step="1"
+                 aria-controls="${containerId}-canvas" aria-describedby="${containerId}-status">
           <span id="${containerId}-status" class="clt-widget__status"></span>
         </div>
         <div class="clt-widget__canvas-wrap">
-          <div class="clt-widget__title"></div>
+          <div class="clt-widget__title" id="${containerId}-title"></div>
           <div class="clt-widget__plot">
             <svg id="${containerId}-canvas" tabindex="0" role="slider" aria-label="Sample mean"
-                 aria-valuemin="1" aria-valuemax="${bins}"></svg>
+                 aria-describedby="${containerId}-title" aria-valuemin="1" aria-valuemax="${bins}"></svg>
             <div class="clt-widget__tip" aria-hidden="true" hidden></div>
           </div>
           <div class="clt-widget__legend">
-            <button type="button" aria-pressed="true">Simulated sample means</button>
-            <button type="button" aria-pressed="true">CLT normal approximation</button>
+            <button type="button" aria-controls="${containerId}-canvas" aria-pressed="true">Simulated sample means</button>
+            <button type="button" aria-controls="${containerId}-canvas" aria-pressed="true">CLT normal approximation</button>
           </div>
         </div>
       </div>`;
@@ -227,6 +243,7 @@
     const svg = widget.querySelector("svg");
     const tip = widget.querySelector(".clt-widget__tip");
     const [bars, curve] = widget.querySelectorAll("button");
+    widget.setAttribute("aria-label", config.title);
     widget.style.setProperty("--clt-fill", config.fillColor);
     slider.value = config.nDefault || 30;
 
@@ -234,6 +251,7 @@
     const left = 58, top = 14;
     let width, bottom, binWidth, y, hist, se, marker, index;
     let showBars = true, showCurve = true;
+    let displayed, keyboard, tipLeft, tipBelow;
 
     function draw() {
       width = svg.clientWidth - left - 16;
@@ -249,7 +267,7 @@
       const yStep = tickStep(peak, 6);
       const rows = Math.ceil(peak * 1.03 / yStep);
       y = value => bottom - (bottom - top) * value / (rows * yStep);
-      const xStep = config.distribution === "dice" && slider.value === "1"
+      const xStep = config.distribution === "dice" && displayed === 1
         ? 1 : tickStep(span, Math.max(4, Math.min(10, Math.round(width / 46))));
 
       let content = "";
@@ -280,7 +298,7 @@
       }
       svg.innerHTML = content + '<g aria-hidden="true"></g>';
       marker = svg.lastElementChild;
-      inspect(index, document.activeElement === svg && svg.matches(":focus-visible"));
+      inspect(index, keyboard && document.activeElement === svg);
     }
 
     // Match both series at the centre of the same bin, even when the bar is empty.
@@ -297,6 +315,7 @@
       svg.setAttribute("aria-valuenow", index + 1);
       svg.setAttribute("aria-valuetext", rows.map(row => row.join(" ")).join(", "));
 
+      const first = tip.hidden;
       tip.hidden = !visible;
       if (!visible) {
         marker.replaceChildren();
@@ -308,16 +327,26 @@
         ${showCurve ? `<circle cx="${x}" cy="${y(normal)}" r="4" stroke="#1e3346" stroke-width="2" fill="white"/>` : ""}`;
       tip.innerHTML = rows.map(([label, value]) => `<div>${label}<b>${value}</b></div>`).join("");
       const w = tip.offsetWidth;
-      const placeLeft = x > left + width / 2;
-      const tx = placeLeft ? x - w - 12 : x + 12;
-      const overlaps = tx < 0 || tx + w > svg.clientWidth;
-      tip.style.left = (overlaps ? (svg.clientWidth - w) / 2 : tx) + "px";
-      const peak = y(Math.max(showBars ? bin.y : 0, showCurve ? normal : 0));
-      const nearTop = peak < top + tip.offsetHeight + 8 || (pointerY ?? peak) < bottom / 2;
-      tip.style.top = (overlaps && nearTop ? bottom - tip.offsetHeight : top) + "px";
+      const h = tip.offsetHeight;
+      // Stay on the same side while scrubbing until the tooltip would hit an edge.
+      const canLeft = x >= w + 12;
+      const canRight = x + w + 12 <= svg.clientWidth;
+      if (first || !canLeft || !canRight) tipLeft = !canRight || (canLeft && x > svg.clientWidth / 2);
+      if (canLeft || canRight) {
+        tip.style.left = (tipLeft ? x - w - 12 : x + 12) + "px";
+        tip.style.top = top + "px";
+      } else {
+        const peak = y(Math.max(showBars ? bin.y : 0, showCurve ? normal : 0));
+        if (first) tipBelow = (pointerY ?? peak) < bottom / 2;
+        if (peak < top + h + 6) tipBelow = true;
+        else if (peak > bottom - h - 6) tipBelow = false;
+        tip.style.left = (svg.clientWidth - w) / 2 + "px";
+        tip.style.top = (tipBelow ? bottom - h : top) + "px";
+      }
     }
 
     function dismiss() {
+      keyboard = false;
       if (marker) marker.replaceChildren();
       tip.hidden = true;
     }
@@ -327,30 +356,37 @@
       const px = event.clientX - rect.left - left;
       const py = event.clientY - rect.top;
       if (px < 0 || px > width || py < top || py > bottom) return dismiss();
-      inspect(Math.floor(px / binWidth), true, py);
+      const next = Math.min(bins - 1, Math.floor(px / binWidth));
+      if (next === index && !tip.hidden) return;
+      keyboard = false;
+      inspect(next, true, py);
     }
 
     svg.addEventListener("pointerdown", point);
     svg.addEventListener("pointermove", point);
     svg.addEventListener("pointercancel", dismiss);
     svg.addEventListener("pointerleave", event => {
-      if (event.pointerType !== "touch") dismiss();
+      if (event.pointerType !== "touch" && !keyboard) dismiss();
     });
     document.addEventListener("pointerdown", event => {
       if (!svg.contains(event.target)) dismiss();
+    }, true);
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !tip.hidden) dismiss();
     });
     svg.addEventListener("blur", dismiss);
     svg.addEventListener("focus", () => {
-      if (svg.matches(":focus-visible")) inspect(index, true);
+      keyboard = svg.matches(":focus-visible");
+      if (keyboard) inspect(index, true);
     });
     svg.addEventListener("keydown", event => {
-      if (event.key === "Escape") return dismiss();
       const positions = {
         ArrowRight:index + 1, ArrowUp:index + 1, ArrowLeft:index - 1, ArrowDown:index - 1,
         PageUp:index + 10, PageDown:index - 10, Home:0, End:bins - 1
       };
       if (typeof positions[event.key] !== "number") return;
       event.preventDefault();
+      keyboard = true;
       inspect(positions[event.key], true);
     });
 
@@ -367,17 +403,46 @@
       draw();
     }));
 
+    // Keep only one expensive simulation in flight. When it completes, read
+    // the latest slider position instead of queuing every intermediate value.
+    let worker, busy = false;
+    let canOffload = source && typeof Worker === "function" && !source.startsWith("file:");
+    function fallback() {
+      canOffload = false;
+      if (worker) worker.terminate();
+      update();
+    }
+
     function update() {
       const n = Number(slider.value);
       valueLabel.textContent = n;
-      title.textContent = config.title + " (" + (n === 1 ? config.rawLabel : "n = " + n) + ")";
-      if (!cache.has(n)) {
-        const values = simulate(config, n);
-        const range = config.distribution === "dice" && n === 1 ? [0.5, 6.5] : null;
-        cache.set(n, buildHistogram(values, bins, range));
-        status.textContent = values.length.toLocaleString() + " simulated trials";
+      if (!cache.has(n) && hist && n >= 24 && canOffload) {
+        if (busy) return;
+        try {
+          if (!worker) {
+            worker = new Worker(source);
+            worker.onerror = fallback;
+            worker.onmessage = ({data}) => {
+              busy = false;
+              cache.set(data.n, data);
+              update();
+            };
+          }
+          busy = true;
+          worker.postMessage({config, n});
+          return;
+        } catch {
+          fallback();
+          return;
+        }
       }
-      hist = cache.get(n);
+      if (n === displayed) return;
+      if (!cache.has(n)) cache.set(n, calculate(config, n));
+      const data = cache.get(n);
+      displayed = n;
+      title.textContent = config.title + " (" + (n === 1 ? config.rawLabel : "n = " + n) + ")";
+      status.textContent = data.trials.toLocaleString() + " simulated trials";
+      hist = data.hist;
       se = config.popStd / Math.sqrt(n);
       index = Math.floor((config.popMean - hist.min) * bins / (hist.max - hist.min));
       draw();

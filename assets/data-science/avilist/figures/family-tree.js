@@ -21,10 +21,13 @@
   var DEF_HI_COL    = [60, 115, 131, 255];
   var DEF_HALO_W    = 4;
   var DEF_HALO_R    = 12;
-  var _pathNodes    = [];
+  var _pathPoints   = [];
+  var _pathDirty    = false;
   var _pathFrame    = 0;
   var _redrawUntil  = 0;
   var _pendingFamily = null;
+  var _treeWidth = 0, _pixelRatio = 1;
+  var _visible = false;
 
   var _lastAppliedFamilyTip = "";
 
@@ -65,13 +68,14 @@
   }
 
   var _tipEl = null;
+  var _tipWidth = 0, _tipHeight = 0;
   var _hoverFrame = 0;
   function _ensureTip() {
     if (_tipEl) return _tipEl;
     _tipEl = document.createElement("div");
     _tipEl.setAttribute("data-phylo-tip", "1");
     _tipEl.style.cssText = [
-      "position:fixed","z-index:99999","pointer-events:none","display:none",
+      "position:fixed","left:0","top:0","z-index:99999","pointer-events:none","display:none",
       "box-sizing:border-box","width:max-content","max-width:min(380px,94vw)","padding:9px 11px",
       "font:12px/1.5 system-ui,Segoe UI,sans-serif","color:#24292f",
       "background:#fff","border:1px solid #d0d7de","border-radius:7px",
@@ -84,24 +88,26 @@
   function _hideTip() {
     cancelAnimationFrame(_hoverFrame);
     _hoverFrame = 0;
-    if (_tipEl) { _tipEl.style.display = "none"; _tipEl.textContent = ""; }
+    if (_tipEl && _tipEl.textContent) { _tipEl.style.display = "none"; _tipEl.textContent = ""; }
   }
   function _showTip(txt, ev) {
     var tip = _ensureTip();
-    if (tip.textContent !== txt) tip.textContent = txt;
-    tip.style.display = "block";
-    var w = tip.offsetWidth, h = tip.offsetHeight;
+    if (tip.textContent !== txt) {
+      tip.textContent = txt;
+      tip.style.display = "block";
+      _tipWidth = tip.offsetWidth;
+      _tipHeight = tip.offsetHeight;
+    }
     var x = ev.clientX + 12, y = ev.clientY + 12;
-    if (x + w > window.innerWidth - 6) x = ev.clientX - w - 12;
-    if (ev.pointerType === "touch" || y + h > window.innerHeight - 6) y = ev.clientY - h - 20;
-    tip.style.left = Math.max(6, x) + "px";
-    tip.style.top = Math.max(6, y) + "px";
+    if (x + _tipWidth > window.innerWidth - 6) x = ev.clientX - _tipWidth - 12;
+    if (ev.pointerType === "touch" || y + _tipHeight > window.innerHeight - 6) y = ev.clientY - _tipHeight - 20;
+    tip.style.transform = "translate(" + Math.max(6, x) + "px," + Math.max(6, y) + "px)";
   }
 
   var _hoverBound = false;
   function _pickLeaf(ev) {
     var canvas = _container && _container.querySelector("canvas");
-    if (!canvas || !_currentTree || !_currentTree.deck) return null;
+    if (!_visible || !canvas || !_currentTree || !_currentTree.deck) return null;
     var r = canvas.getBoundingClientRect();
     var x = ev.clientX - r.left, y = ev.clientY - r.top;
     if (x < 0 || y < 0 || x > r.width || y > r.height) return null;
@@ -135,47 +141,94 @@
   }
 
   var _resizeBound = false;
-  function _onResize() {
-    if (!_currentTree) return;
-    _hideTip();
-    var el = _sizeTargetEl();
-    if (!el) return;
-    _currentTree.setProps({ size: { width: containerWidth(el), height: HEIGHT } });
-    if (DRILLDOWN) {
-      _resizePathOverlay();
-      _schedulePathRedraw();
-    }
-  }
-  function _bindResize(container) {
+  function _bindResize(container, mount) {
     if (_resizeBound) return;
     _resizeBound = true;
-    window.addEventListener("resize", _onResize);
-    if (typeof ResizeObserver !== "undefined") {
-      new ResizeObserver(_onResize).observe(container);
+    var frame = 0;
+    function resize() {
+      frame = 0;
+      var width = container.clientWidth;
+      if (!Number.isFinite(width) || width < 32 || !container.clientHeight) {
+        // Keep the last good dimensions while the iframe is collapsed.
+        _visible = false;
+        _hideTip();
+        _cancelDrilldown();
+        _cancelTap();
+        return;
+      }
+      var dpr = window.devicePixelRatio;
+      if (!Number.isFinite(dpr) || dpr <= 0) dpr = 1;
+      if (_visible && width === _treeWidth && dpr === _pixelRatio) return;
+      _visible = true;
+      _treeWidth = width;
+      _pixelRatio = dpr;
+      _hideTip();
+      if (!_currentTree) mount();
+      else _currentTree.setProps({ size: { width: width, height: HEIGHT } });
+      if (DRILLDOWN) {
+        _resizePathOverlay();
+        _schedulePathRedraw(true);
+      }
     }
+    function queueResize() {
+      if (!frame) frame = requestAnimationFrame(resize);
+    }
+    window.addEventListener("resize", queueResize);
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(queueResize).observe(container);
+    }
+    resize();
   }
 
   var _ddBound    = false;
   var _ddPtrStart = null;
+  function _cancelTap() {
+    if (!_ddPtrStart) return;
+    clearTimeout(_ddPtrStart.hold);
+    _ddPtrStart = null;
+  }
+  function _movedPastTap(ev) {
+    var dx = ev.clientX - _ddPtrStart.x;
+    var dy = ev.clientY - _ddPtrStart.y;
+    return dx * dx + dy * dy > (ev.pointerType === "touch" ? 64 : 16);
+  }
   function _bindDrilldown(container) {
     if (_ddBound) return;
     _ddBound = true;
-    container.addEventListener("wheel", _schedulePathRedraw, { passive: true });
+    container.addEventListener("wheel", function () {
+      _cancelTap();
+      _schedulePathRedraw();
+    }, { passive: true });
     container.addEventListener("pointermove", function (ev) {
+      // Once a gesture becomes a pan, returning to its starting point is still a pan.
+      if (_ddPtrStart && _movedPastTap(ev)) {
+        _cancelTap();
+        _hideTip();
+      }
       if (ev.buttons || ev.pointerType === "touch") _schedulePathRedraw();
     });
     container.addEventListener("pointerdown", function (ev) {
-      _ddPtrStart = ev.isPrimary && ev.button === 0 ? { id: ev.pointerId, x: ev.clientX, y: ev.clientY } : null;
+      _cancelTap();
       _hideTip();
+      if (!ev.isPrimary || ev.button !== 0 || !_visible) return;
+      _ddPtrStart = { id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+      if (ev.pointerType === "touch" && _inFamilyMode) {
+        // A stationary hold previews the same label available on mouse hover.
+        _ddPtrStart.hold = setTimeout(function () {
+          _ddPtrStart.preview = true;
+          _showLeafTip(_pickLeaf(ev), ev);
+        }, 450);
+      }
     });
-    container.addEventListener("pointercancel", function () { _ddPtrStart = null; });
+    container.addEventListener("pointercancel", _cancelTap);
+    container.addEventListener("pointerleave", _cancelTap);
+    window.addEventListener("blur", _cancelTap);
     container.addEventListener("pointerup", function (ev) {
-      _schedulePathRedraw();
+      _schedulePathRedraw(true);
       if (!_ddPtrStart || ev.pointerId !== _ddPtrStart.id) return;
-      var dx = ev.clientX - _ddPtrStart.x;
-      var dy = ev.clientY - _ddPtrStart.y;
-      _ddPtrStart = null;
-      if (dx * dx + dy * dy > 64) return;
+      var tap = !_ddPtrStart.preview && !_movedPastTap(ev);
+      _cancelTap();
+      if (!tap) return;
       var leaf = _pickLeaf(ev);
       if (!leaf) return;
       if (_inFamilyMode) _enterFamily(leaf);
@@ -184,6 +237,7 @@
   }
 
   var _famSearchBound = false;
+  var _picker = null;
   function _sizeTargetEl() {
     return (DRILLDOWN && _outerWrap) ? _outerWrap : _container;
   }
@@ -191,11 +245,20 @@
     return document.getElementById(CONTAINER_ID + "-path-overlay");
   }
   // Track pans, zooms and their easing without continually polling an idle chart.
-  function _schedulePathRedraw() {
-    if (!_pathNodes.length) return;
+  function _schedulePathRedraw(layoutChanged) {
+    if (!_visible || !_inFamilyMode || !_lastAppliedFamilyTip) return;
+    if (layoutChanged === true) _pathDirty = true;
     _redrawUntil = performance.now() + 350;
     if (_pathFrame) return;
     _pathFrame = requestAnimationFrame(function draw(now) {
+      if (!_visible) { _pathFrame = 0; return; }
+      if (_pathDirty) {
+        // Resizing or expanding a clade can replace the layout's node objects.
+        var leaf = _findLeafNodeForTip(_lastAppliedFamilyTip);
+        _pathPoints = leaf ? _worldPathAlongBranches(_chainRootToLeaf(leaf)) : [];
+        _pathDirty = false;
+        if (!_pathPoints.length) _clearPathOverlay();
+      }
       _drawPathOverlay();
       _pathFrame = now < _redrawUntil ? requestAnimationFrame(draw) : 0;
     });
@@ -204,21 +267,18 @@
     var c = _pathOverlay();
     if (!c) return;
     var ctx = c.getContext("2d");
-    if (ctx) ctx.clearRect(0, 0, c.width, c.height);
+    if (ctx) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, c.width, c.height);
+    }
   }
   function _resizePathOverlay() {
     var c = _pathOverlay();
-    if (!c || !_outerWrap) return;
-    var r = _outerWrap.getBoundingClientRect();
-    var dpr = window.devicePixelRatio || 1;
-    var w = Math.max(1, Math.floor(r.width * dpr));
-    var h = Math.max(1, Math.floor(r.height * dpr));
-    if (c.width !== w || c.height !== h) {
-      c.width = w;
-      c.height = h;
-    }
-    c.style.width = "100%";
-    c.style.height = "100%";
+    if (!c || !_visible) return;
+    var w = Math.max(1, Math.round(_treeWidth * _pixelRatio));
+    var h = Math.max(1, Math.round(HEIGHT * _pixelRatio));
+    if (c.width !== w) c.width = w;
+    if (c.height !== h) c.height = h;
   }
   function _projectPhyloXY(tree, x, y) {
     if (!tree || typeof tree.projectPoint !== "function") return null;
@@ -369,15 +429,14 @@
   }
   function _drawPathOverlay() {
     var c = _pathOverlay();
-    if (!c || !_currentTree || !_pathNodes.length) return;
+    if (!c || !_currentTree || !_pathPoints.length) return;
     var ctx = c.getContext("2d");
     if (!ctx) return;
-    var dpr = window.devicePixelRatio || 1;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, c.width / dpr, c.height / dpr);
+    ctx.setTransform(c.width / _treeWidth, 0, 0, c.height / HEIGHT, 0, 0);
+    ctx.clearRect(0, 0, _treeWidth, HEIGHT);
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    var wPts = _worldPathAlongBranches(_pathNodes);
+    var wPts = _pathPoints;
     ctx.beginPath();
     var first = true;
     for (var i = 0; i < wPts.length; i++) {
@@ -398,18 +457,9 @@
   function _clearFamilyPathHighlight() {
     cancelAnimationFrame(_pathFrame);
     _pathFrame = 0;
-    _pathNodes = [];
+    _pathPoints = [];
+    _pathDirty = false;
     _clearPathOverlay();
-    if (_currentTree && typeof _currentTree.setProps === "function") {
-      try {
-        _currentTree.setProps({
-          selectedIds: [],
-          highlightColour: DEF_HI_COL,
-          haloWidth: DEF_HALO_W,
-          haloRadius: DEF_HALO_R,
-        });
-      } catch (e) {}
-    }
   }
   function _findLeafNodeForTip(tip) {
     if (!_currentTree || !tip) return null;
@@ -444,32 +494,17 @@
     if (!DRILLDOWN || !_inFamilyMode) return;
     _cancelDrilldown();
     _clearFamilyPathHighlight();
-    if (!tip) {
-      _lastAppliedFamilyTip = "";
-      return;
-    }
-    if (!_currentTree) {
-      _lastAppliedFamilyTip = "";
-      return;
-    }
+    _lastAppliedFamilyTip = tip || "";
     var leaf = _findLeafNodeForTip(tip);
-    if (!leaf) {
-      _lastAppliedFamilyTip = "";
-      return;
-    }
-    _pathNodes = _chainRootToLeaf(leaf);
-    _resizePathOverlay();
-    _drawPathOverlay();
     try {
       _currentTree.setProps({
-        selectedIds: [leaf.id],
-        highlightColour: [8, 119, 111, 255],
-        haloWidth: 6,
-        haloRadius: 16,
+        selectedIds: leaf ? [leaf.id] : [],
+        highlightColour: leaf ? [8, 119, 111, 255] : DEF_HI_COL,
+        haloWidth: leaf ? 6 : DEF_HALO_W,
+        haloRadius: leaf ? 16 : DEF_HALO_R,
       });
     } catch (e) {}
-    _lastAppliedFamilyTip = String(tip).trim();
-    _schedulePathRedraw();
+    _schedulePathRedraw(true);
   }
   function _bindFamilySearch() {
     if (!DRILLDOWN || _famSearchBound) return;
@@ -491,7 +526,7 @@
     var committedLabel = "";
     function commit(lbl) {
       committedLabel = lbl;
-      picker.setValue(lbl);
+      _picker.setValue(lbl);
       _applyFamilyTip(payload[lbl] || "");
       if (btnUndo) btnUndo.disabled = !_famNavHistory.length;
     }
@@ -516,7 +551,7 @@
         if (!ev.repeat) _enterFamily(_lastAppliedFamilyTip, true);
       }
     });
-    var picker = bindFamilyPicker(input, panel, Object.keys(payload), selectAndApply, undoFamilySearchSelection);
+    _picker = bindFamilyPicker(input, panel, Object.keys(payload), selectAndApply, undoFamilySearchSelection);
     if (btnAll) btnAll.addEventListener("click", function () { selectAndApply(ALL_KEY); });
     if (btnUndo) {
       btnUndo.disabled = true;
@@ -524,31 +559,10 @@
     }
   }
 
-  function containerWidth(el) {
-    var w = el.clientWidth || el.offsetWidth || 0;
-    if (w < 32) w = el.getBoundingClientRect().width || 0;
-    if (w < 32) w = window.innerWidth || 0;
-
-    return Math.max(w, 280);
-  }
-
-  function whenSized(el, cb, tries) {
-    tries = tries || 0;
-    var w = el.clientWidth || el.offsetWidth || 0;
-
-    if (w < 32) {
-      var iw = window.innerWidth || 0;
-      if (iw >= 32) w = Math.min(Math.max(400, iw - 24), 920);
-    }
-    if (w >= 32) { cb(w); return; }
-    if (tries > 60) { cb(containerWidth(el)); return; }
-    requestAnimationFrame(function () { whenSized(el, cb, tries + 1); });
-  }
-
   function _makeTree(newick, meta, treeType, showLeafLabels) {
     var ringInner = _metaUsesCompletionRing(meta);
     var props = {
-      size:               { width: containerWidth(_sizeTargetEl()), height: HEIGHT },
+      size:               { width: _treeWidth, height: HEIGHT },
       source:             newick,
       type:               window.phylocanvas.TreeTypes[treeType],
       strokeColour:       STROKE,
@@ -598,6 +612,7 @@
       }
     }
     _clearFamilyPathHighlight();
+    _cancelTap();
     try { _currentTree.destroy(); } catch (e) {}
     _activeMeta = payload.meta || {};
     _currentTree = _makeTree(payload.newick, _activeMeta, DD_SP_TYPE, true);
@@ -614,6 +629,7 @@
   }
 
   function _enterFamilyTree(fromKeyboard) {
+    _cancelTap();
     try { _currentTree.destroy(); } catch (e) {}
     _activeMeta  = META;
     _currentTree = _makeTree(NEWICK, META, "Circular", !FAMILY_HOVER);
@@ -627,7 +643,10 @@
     if (fw1) fw1.style.display = "";
     _resizePathOverlay();
     _applyFamilyTip(_lastAppliedFamilyTip);
-    if (fromKeyboard) document.getElementById(CONTAINER_ID + "-fam-search").focus({ preventScroll: true });
+    if (fromKeyboard && _picker) {
+      document.getElementById(CONTAINER_ID + "-fam-search").focus({ preventScroll: true });
+      _picker.close();
+    }
   }
 
   function renderTree() {
@@ -653,11 +672,10 @@
         return;
       }
 
-      whenSized(_sizeTargetEl(), function () {
+      _bindResize(_sizeTargetEl(), function () {
         _activeMeta  = META;
         _currentTree = _makeTree(NEWICK, META, "Circular", !FAMILY_HOVER);
         _inFamilyMode = true;
-        _bindResize(_sizeTargetEl());
         if (FAMILY_HOVER || DRILLDOWN) _bindHover(_container);
         if (DRILLDOWN) {
           _bindFamilySearch();
@@ -673,7 +691,6 @@
             _cancelDrilldown();
             if (!_inFamilyMode) _enterFamilyTree(true);
           });
-          _resizePathOverlay();
         }
       });
     } catch (err) {

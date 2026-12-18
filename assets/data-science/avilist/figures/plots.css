@@ -7,7 +7,7 @@
   --edge: #bdcdd7;
   --shadow: 0 5px 20px rgba(27, 54, 75, .14);
 }
-body { color: var(--ink); }
+body { color: var(--ink); overflow-x: clip; }
 .geo-family-picker, .phylo-family-picker {
   font-family: system-ui, sans-serif !important;
   /* Keep the focus outline inside the iframe. */
@@ -40,8 +40,10 @@ body { color: var(--ink); }
   font: 13px/1.45 system-ui, sans-serif;
   border-bottom: 1px solid #edf2f5;
 }
-[role="option"] { cursor: pointer; }
-[role="option"]:hover { background: #f0f6f8; }
+[role="option"] { cursor: pointer; overflow-wrap: anywhere; touch-action: pan-y pinch-zoom; }
+@media (hover: hover) {
+  [role="option"]:hover { background: #f0f6f8; }
+}
 [role="option"][aria-selected="true"] {
   background: var(--tint);
   box-shadow: inset 3px 0 var(--teal);
@@ -58,6 +60,7 @@ button {
   border-color: var(--edge) !important;
   font-family: inherit;
   cursor: pointer;
+  touch-action: manipulation;
 }
 button:not(:disabled):hover { background: var(--tint) !important; color: #045a54 !important; }
 button:disabled { opacity: .52; cursor: default !important; }
@@ -85,6 +88,7 @@ button.picker-clear {
   border-top-color: var(--teal);
   border-radius: 50%;
   animation: loading .8s linear infinite;
+  pointer-events: none;
 }
 @keyframes loading { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
@@ -101,13 +105,14 @@ button.picker-clear {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   color: var(--ink) !important;
-  background: rgba(255,255,255,.98);
+  background: rgba(255,255,255,.99);
   border: 1px solid var(--edge) !important;
   border-left: 3px solid var(--teal) !important;
   border-radius: 7px;
   box-shadow: var(--shadow) !important;
 }
-.sunburst-tip div { display: grid; grid-template-columns: 5.5em 1fr; gap: 6px; }
+.sunburst-tip div { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 6px; }
+.sunburst-tip div:last-child { margin-top: 4px; border-top: 1px solid #e0e9ef; padding-top: 4px; }
 .sunburst-tip b { font-weight: 600; color: var(--muted); }
 .sunburst-tip div:last-child { font-weight: 650; color: var(--teal); }
 #sunburst-avilist-vp { overflow: hidden !important; }
@@ -142,8 +147,15 @@ button.picker-clear {
 }
 .js-plotly-plot .plotly .modebar-btn:hover { background: var(--tint); }
 .js-plotly-plot .plotly .modebar-btn svg.icon { top: 0; }
-.js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
-.js-plotly-plot .plotly .modebar-btn:hover path { fill: var(--teal); }
+/* Plotly sets a low-contrast inline SVG fill. Keep active tools distinct. */
+.js-plotly-plot .plotly .modebar-btn path { fill: var(--muted) !important; }
+.js-plotly-plot .plotly .modebar-btn:is(:hover, :focus-visible, .active) path { fill: var(--teal) !important; }
+.js-plotly-plot .plotly .modebar-btn:is(:focus-visible, .active) { background: var(--tint); }
+.js-plotly-plot .plotly .modebar-btn:active { background: #cce9e4 !important; }
+@media (forced-colors: active) {
+  .js-plotly-plot .plotly .modebar-btn path { fill: ButtonText !important; }
+  [role="option"][aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 @media (pointer: coarse) {
   [role="combobox"] { font-size: 16px !important; }
   [role="option"] { padding-block: 13px; }
@@ -157,4 +169,6 @@ button.picker-clear {
   #sunburst-avilist .main-svg:has(> .sunburstlayer) { clip-path: inset(86px 0 0); }
   #geo-choropleth .modebar { top: var(--tools-top, 90px); }
   #geo-choropleth .modebar-btn { width: min(38px, 13vw); }
+  /* Let long names use the full picker width, even beside the undo controls. */
+  .phylo-family-picker [role="listbox"] { width: calc(96vw - 10px); box-sizing: border-box; }
 }
