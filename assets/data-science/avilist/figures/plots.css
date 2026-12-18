@@ -1,0 +1,160 @@
+/* Loaded only inside the three AviList figure frames. */
+:root {
+  --ink: #1e3346;
+  --muted: #506679;
+  --teal: #08776f;
+  --tint: #e4f4f1;
+  --edge: #bdcdd7;
+  --shadow: 0 5px 20px rgba(27, 54, 75, .14);
+}
+body { color: var(--ink); }
+.geo-family-picker, .phylo-family-picker {
+  font-family: system-ui, sans-serif !important;
+  /* Keep the focus outline inside the iframe. */
+  box-sizing: border-box;
+  padding: 4px;
+}
+.geo-family-picker label, .phylo-family-picker label { color: var(--ink) !important; }
+.geo-family-picker label span, .phylo-family-picker label span { color: var(--muted) !important; }
+[role="combobox"] {
+  color: var(--ink);
+  background: #fff;
+  border-color: var(--edge) !important;
+  padding-right: 32px !important;
+  text-overflow: ellipsis;
+  font-family: inherit;
+}
+[role="combobox"]:hover, button:not(:disabled):hover { border-color: var(--teal) !important; }
+[role="combobox"]:focus, button:focus-visible, .modebar-btn:focus-visible {
+  outline: 2px solid var(--teal) !important;
+  outline-offset: 1px;
+}
+[role="combobox"][aria-invalid="true"] { outline-color: #ac471f !important; }
+[role="listbox"] {
+  border-color: var(--edge) !important;
+  box-shadow: var(--shadow) !important;
+  overscroll-behavior: contain;
+}
+[role="option"], [role="listbox"] [role="status"] {
+  padding: 10px 12px;
+  font: 13px/1.45 system-ui, sans-serif;
+  border-bottom: 1px solid #edf2f5;
+}
+[role="option"] { cursor: pointer; }
+[role="option"]:hover { background: #f0f6f8; }
+[role="option"][aria-selected="true"] {
+  background: var(--tint);
+  box-shadow: inset 3px 0 var(--teal);
+}
+[role="option"] mark {
+  color: #064943;
+  background: #b8e5dc;
+  border-radius: 2px;
+  font-weight: 650;
+}
+[role="listbox"] [role="status"] { background: #f6f8fa; color: var(--muted); font-size: 12px; }
+button {
+  color: var(--ink) !important;
+  border-color: var(--edge) !important;
+  font-family: inherit;
+  cursor: pointer;
+}
+button:not(:disabled):hover { background: var(--tint) !important; color: #045a54 !important; }
+button:disabled { opacity: .52; cursor: default !important; }
+button.picker-clear {
+  position: absolute;
+  right: 6px;
+  bottom: 5px;
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  border: 0;
+  border-radius: 5px;
+  background: #fff;
+}
+.picker-clear svg { display: block; width: 100%; }
+#avilist-fam-tree-dd-title { color: var(--ink) !important; font-weight: 550 !important; }
+#avilist-fam-tree[aria-busy="true"]::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: calc(50% - 10px);
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--edge);
+  border-top-color: var(--teal);
+  border-radius: 50%;
+  animation: loading .8s linear infinite;
+}
+@keyframes loading { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  #avilist-fam-tree[aria-busy="true"]::after { animation: none; }
+}
+[data-phylo-tip], .sunburst-tip {
+  position: fixed;
+  pointer-events: none;
+  z-index: 100;
+  padding: 10px 12px !important;
+  box-sizing: border-box;
+  max-width: min(385px, 96vw);
+  font: 13px/1.5 system-ui, sans-serif !important;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  color: var(--ink) !important;
+  background: rgba(255,255,255,.98);
+  border: 1px solid var(--edge) !important;
+  border-left: 3px solid var(--teal) !important;
+  border-radius: 7px;
+  box-shadow: var(--shadow) !important;
+}
+.sunburst-tip div { display: grid; grid-template-columns: 5.5em 1fr; gap: 6px; }
+.sunburst-tip b { font-weight: 600; color: var(--muted); }
+.sunburst-tip div:last-child { font-weight: 650; color: var(--teal); }
+#sunburst-avilist-vp { overflow: hidden !important; }
+#sunburst-avilist { touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; }
+#geo-choropleth:focus-visible, #sunburst-avilist:focus-visible { outline: 2px solid var(--teal); outline-offset: -3px; }
+#sunburst-avilist .slicetext { pointer-events: none; }
+#sunburst-avilist .slice.is-active path.surface {
+  stroke: var(--ink) !important;
+  stroke-width: 2 !important;
+  vector-effect: non-scaling-stroke;
+}
+#geo-choropleth .modebar, #sunburst-avilist .modebar {
+  display: flex;
+  width: max-content;
+  top: 5px;
+  right: 5px;
+  padding: 1px;
+  background: #fff;
+  box-shadow: 0 0 0 1px #d4dfe6, 0 2px 5px rgba(27,54,75,.06);
+  border-radius: 7px;
+}
+#geo-choropleth .modebar-group, #sunburst-avilist .modebar-group { padding: 0; background: transparent !important; }
+#geo-choropleth .modebar-btn, #sunburst-avilist .modebar-btn {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  border-radius: 5px;
+  width: 34px;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0;
+}
+.js-plotly-plot .plotly .modebar-btn:hover { background: var(--tint); }
+.js-plotly-plot .plotly .modebar-btn svg.icon { top: 0; }
+.js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
+.js-plotly-plot .plotly .modebar-btn:hover path { fill: var(--teal); }
+@media (pointer: coarse) {
+  [role="combobox"] { font-size: 16px !important; }
+  [role="option"] { padding-block: 13px; }
+  #geo-choropleth .modebar-btn, #sunburst-avilist .modebar-btn { width: 38px; height: 38px; }
+}
+
+/* Prevent the magnified disk from covering its title or buttons. */
+#sunburst-avilist .main-svg:has(> .sunburstlayer) { clip-path: inset(42px 0 0); }
+@media (max-width: 549px) {
+  #sunburst-avilist .modebar { top: 42px; }
+  #sunburst-avilist .main-svg:has(> .sunburstlayer) { clip-path: inset(86px 0 0); }
+  #geo-choropleth .modebar { top: var(--tools-top, 90px); }
+  #geo-choropleth .modebar-btn { width: min(38px, 13vw); }
+}

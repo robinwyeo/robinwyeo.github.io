@@ -46,6 +46,7 @@ Usage
 """
 from __future__ import annotations
 
+from html import escape
 import json
 import os
 import re
@@ -276,6 +277,19 @@ def _load_nb() -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _use_family_tree_controls(embed: str) -> str:
+    """Keep the notebook's legend, controls and iframe. Swap only its inline JS."""
+    # phylocanvas_html escapes the iframe document before returning it.
+    start = embed.index("&lt;script&gt;(function () {")
+    end = embed.index("&lt;/script&gt;", start) + len("&lt;/script&gt;")
+    assets = (
+        f'<link rel="stylesheet" href="{_FIGURE_ASSET_URL_BASE}/plots.css">'
+        f'<script src="{_FIGURE_ASSET_URL_BASE}/family-picker.js"></script>'
+        f'<script src="{_FIGURE_ASSET_URL_BASE}/family-tree.js"></script>'
+    )
+    return embed[:start] + escape(assets) + embed[end:]
+
+
 def _build_phylocanvas_embed(
     nwk_file: Path,
     meta_file: Path,
@@ -320,6 +334,9 @@ def _build_phylocanvas_embed(
         external_nwk_url=external_nwk_url,
         external_meta_url=external_meta_url,
     )
+
+    if container_id == "avilist-fam-tree" and drilldown and asset_url_base:
+        html = _use_family_tree_controls(html)
 
     if fallback_img and fallback_img.exists():
         img_rel = "/" + fallback_img.relative_to(REPO).as_posix()
@@ -597,8 +614,26 @@ def _ensure_teaser_line_before_raw(md: str) -> str:
     return head + pre + raw_open + inner_rest
 
 
-def _make_figure_page(body_html: str) -> str:
-    """Wrap a Plotly figure HTML fragment in a minimal full HTML page."""
+def _make_figure_page(body_html: str, figure: str) -> str:
+    """Use the site's controls around the original Plotly data and layout."""
+    # Each notebook export ends with its own standalone interaction script.
+    # Keep the Plotly call arguments intact, including encoded numeric arrays.
+    markup, _, interaction = body_html.rpartition("<script>")
+    if "Plotly.newPlot(" not in markup:
+        raise ValueError(f"Missing Plotly markup for {figure}")
+    if figure == "sunburst":
+        scripts = '<script src="sunburst.js"></script>'
+        body_html = markup.replace("Plotly.newPlot(", "renderSunburst(", 1) + "</div>"
+    else:
+        payload = re.search(r"const payload = (.+);", interaction)
+        if not payload:
+            raise ValueError("Missing map family data")
+        scripts = (
+            '<script src="family-picker.js"></script>\n'
+            '<script src="choropleth.js"></script>\n'
+            f'<script type="application/json" id="bird-counts">{payload[1]}</script>'
+        )
+        body_html = markup.replace("Plotly.newPlot(", "renderBirdMap(", 1)
     return (
         '<!DOCTYPE html>\n'
         '<html><head>\n'
@@ -606,8 +641,9 @@ def _make_figure_page(body_html: str) -> str:
         '<meta name="viewport" content="width=device-width,initial-scale=1">\n'
         '<style>html,body{margin:0;padding:0;background:#fff;'
         'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}</style>\n'
+        '<link rel="stylesheet" href="plots.css">\n'
         '</head>\n'
-        f'<body>\n{body_html}\n</body>\n'
+        f'<body>\n{scripts}\n{body_html}\n</body>\n'
         '</html>\n'
     )
 
@@ -856,7 +892,7 @@ def _externalize_plotly_figures(md: str) -> str:
        ending with ``})();\\n</script>``.
 
     Each block is written to ``assets/data-science/avilist/figures/<id>.html``
-    as a self-contained page and replaced in the post body with a small
+    with local chart controls and replaced in the post body with a small
     ``<iframe>`` tag.  The asset files live under ``assets/`` so Jekyll serves
     them verbatim (no Liquid processing).
 
@@ -890,7 +926,7 @@ def _externalize_plotly_figures(md: str) -> str:
     m = sunburst_re.search(result)
     if m:
         block = m.group(0)
-        page  = _make_figure_page(block)
+        page  = _make_figure_page(block, "sunburst")
         dest  = FIGURE_DIR / "sunburst-avilist.html"
         dest.write_text(page, encoding="utf-8")
         print(f"[avilist] Externalized sunburst → {dest.name} ({len(page)//1024} KB)")
@@ -914,7 +950,7 @@ def _externalize_plotly_figures(md: str) -> str:
     m = choropleth_re.search(result)
     if m:
         block = m.group(0)
-        page  = _make_figure_page(block)
+        page  = _make_figure_page(block, "choropleth")
         dest  = FIGURE_DIR / "geo-choropleth.html"
         dest.write_text(page, encoding="utf-8")
         print(f"[avilist] Externalized choropleth → {dest.name} ({len(page)//1024} KB)")
