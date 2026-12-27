@@ -3,7 +3,29 @@ function bindFamilyPicker(input, panel, labels, onSelect, onUndo) {
   "use strict";
   const all = "All families";
   const families = labels.filter(label => label !== all).sort((a, b) => a.localeCompare(b));
-  const choices = [all, ...families].map(label => ({ label, text: label.toLowerCase() }));
+  const familyChoices = [all, ...families].map(label => ({ label, text: label.toLowerCase() }));
+  let speciesChoices = null;
+  let speciesMode = false;
+  let speciesStatus = "";
+
+  // Keep character positions stable for highlighting hyphenated bird names.
+  function normalize(text) {
+    return text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[’‘]/g, "'").replace(/[-_‐‑–]/g, " ");
+  }
+
+  function setSpeciesMode(enabled, label, names, status = "") {
+    speciesMode = enabled;
+    speciesStatus = status;
+    if (names && !speciesChoices) {
+      speciesChoices = names.map(label => {
+        const text = normalize(label);
+        return {label, text, latin: text.lastIndexOf(" (") + 2};
+      });
+    }
+    if (label !== null) setValue(label);
+    else if (document.activeElement === input) open();
+  }
   const tree = !!input.closest(".phylo-family-picker");
   let committed = input.value;
   let visible = [];
@@ -54,18 +76,30 @@ function bindFamilyPicker(input, panel, labels, onSelect, onUndo) {
   }
 
   function open() {
-    const query = input.value === committed ? "" : input.value.trim().toLowerCase();
+    const value = input.value === committed ? "" : input.value.trim();
+    const query = speciesMode ? normalize(value) : value.toLowerCase();
+    const choices = speciesMode ? speciesChoices || [] : familyChoices;
     const matches = [];
-    for (const {label, text} of choices) {
-      const start = text.indexOf(query);
-      if (start >= 0) matches.push({label, start});
+    if (query) {
+      for (const {label, text, latin} of choices) {
+        const start = text.indexOf(query);
+        if (start < 0) continue;
+        // Exact common and scientific names rank above partial matches.
+        let rank = start;
+        if (speciesMode) {
+          const exact = (start === 0 && query.length === latin - 2) ||
+            (start === latin && start + query.length === text.length - 1);
+          rank = exact ? -1 : start === 0 || start === latin ? 0 : start;
+        }
+        matches.push({label, start, rank});
+      }
+      matches.sort((a, b) => a.rank - b.rank);
     }
-    if (query) matches.sort((a, b) => a.start - b.start);
-    visible = matches.slice(0, query ? 80 : 23);
+    visible = query ? matches.slice(0, 80) : choices.slice(0, 23);
     active = -1;
     const rows = document.createDocumentFragment();
     input.removeAttribute("aria-activedescendant");
-    input.setAttribute("aria-invalid", String(!visible.length));
+    input.setAttribute("aria-invalid", String(!visible.length && !speciesStatus));
 
     visible.forEach(({label, start}, index) => {
       const row = document.createElement("div");
@@ -84,17 +118,18 @@ function bindFamilyPicker(input, panel, labels, onSelect, onUndo) {
       rows.append(row);
     });
 
-    const more = matches.length - visible.length;
-    if (more || (!visible.length && !tree)) {
+    const more = (query ? matches : choices).length - visible.length;
+    if (more || !visible.length) {
       const footer = document.createElement("div");
       footer.setAttribute("role", "status");
-      footer.textContent = !visible.length ? "No matching families" : query
+      const noun = speciesMode ? "species" : "families";
+      footer.textContent = speciesStatus || (!visible.length ? "No matching " + noun : query
         ? "…" + more + " more matches — refine your search"
-        : "…and " + more + " more families — keep typing to search";
+        : "…and " + more + " more " + noun + " — keep typing to search");
       rows.append(footer);
     }
     panel.replaceChildren(rows);
-    panel.style.display = visible.length || !tree ? "block" : "none";
+    panel.style.display = "block";
     input.setAttribute("aria-expanded", String(panel.style.display === "block"));
     panel.scrollTop = 0;
   }
@@ -143,5 +178,5 @@ function bindFamilyPicker(input, panel, labels, onSelect, onUndo) {
     }
   });
 
-  return { close, setValue };
+  return { close, setValue, setSpeciesMode };
 }

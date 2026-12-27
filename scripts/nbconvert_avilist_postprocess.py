@@ -973,6 +973,24 @@ def _externalize_plotly_figures(md: str) -> str:
 # Main pipeline steps
 # ---------------------------------------------------------------------------
 
+def _write_species_index(subtrees: Path, destination: Path) -> None:
+    """Let the species picker search all families without fetching every subtree."""
+    index = {}
+    for path in sorted(subtrees.glob("*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        labels = []
+        for name, row in data["meta"].items():
+            label = row["label"]
+            # The picker recovers the scientific name from the display label.
+            if label.partition(" (")[0] != name:
+                raise ValueError(f"{path.name}: unexpected species label {label!r}")
+            labels.append(label)
+        index[path.stem] = sorted(labels)
+    destination.write_text(
+        json.dumps(index, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8"
+    )
+
+
 def copy_assets() -> None:
     """Copy Newick + JSON files (and family subtrees) to the Jekyll assets directory."""
     ASSET_DIR.mkdir(parents=True, exist_ok=True)
@@ -991,6 +1009,7 @@ def copy_assets() -> None:
         for fpath in sub_src.iterdir():
             if fpath.is_file():
                 shutil.copy2(fpath, sub_dst / fpath.name)
+        _write_species_index(sub_src, ASSET_DIR / "species_index.json")
         print(f"[avilist] Copied {sum(1 for _ in sub_dst.iterdir())} subtree files → {sub_dst}")
 
     # Copy the subtrees index

@@ -8,7 +8,6 @@
   var FONT         = [26, 26, 26, 255];
   var LINE_W       = 1.75;
   var FAMILY_HOVER = true;
-  var DRILLDOWN    = true;
   var DD_URL_BASE  = "/assets/data-science/avilist/phylogeny/subtrees/";
   var DD_FAM_TITLE = document.getElementById(CONTAINER_ID + "-dd-title").textContent;
   var DD_SP_TYPE   = "Rectangular";
@@ -21,15 +20,11 @@
   var DEF_HI_COL    = [60, 115, 131, 255];
   var DEF_HALO_W    = 4;
   var DEF_HALO_R    = 12;
-  var _pathPoints   = [];
-  var _pathDirty    = false;
-  var _pathFrame    = 0;
-  var _redrawUntil  = 0;
+  var _overlay, _enterFamily;
+  var _activeTip = "";
   var _pendingFamily = null;
   var _treeWidth = 0, _pixelRatio = 1;
   var _visible = false;
-
-  var _lastAppliedFamilyTip = "";
 
   function _metaUsesCompletionRing(meta) {
     for (var k in meta) {
@@ -117,7 +112,7 @@
       if (picked && typeof _currentTree.pickNodeFromLayer === "function")
         node = _currentTree.pickNodeFromLayer(picked);
     } catch (e) { return null; }
-    return node && node.isLeaf ? node.label || node.id : null;
+    return node && node.isLeaf ? node.id || node.label : null;
   }
   function _showLeafTip(key, ev) {
     var row = _metaRowForLeaf(key);
@@ -152,7 +147,7 @@
         // Keep the last good dimensions while the iframe is collapsed.
         _visible = false;
         _hideTip();
-        _cancelDrilldown();
+        _clearPath();
         _cancelTap();
         return;
       }
@@ -163,11 +158,16 @@
       _treeWidth = width;
       _pixelRatio = dpr;
       _hideTip();
+      _clearPath();
+      // Don't stretch the old highlight while the outer wrapper is changing.
+      _overlay.style.width = width + "px";
+      _overlay.width = Math.round(width * dpr);
+      _overlay.height = Math.round(HEIGHT * dpr);
       if (!_currentTree) mount();
-      else _currentTree.setProps({ size: { width: width, height: HEIGHT } });
-      if (DRILLDOWN) {
-        _resizePathOverlay();
-        _schedulePathRedraw(true);
+      else {
+        _currentTree.setProps({size: {width, height: HEIGHT}});
+        _keepTipVisible();
+        _currentTree.deck.redraw(true);
       }
     }
     function queueResize() {
@@ -197,7 +197,6 @@
     _ddBound = true;
     container.addEventListener("wheel", function () {
       _cancelTap();
-      _schedulePathRedraw();
     }, { passive: true });
     container.addEventListener("pointermove", function (ev) {
       // Once a gesture becomes a pan, returning to its starting point is still a pan.
@@ -205,7 +204,6 @@
         _cancelTap();
         _hideTip();
       }
-      if (ev.buttons || ev.pointerType === "touch") _schedulePathRedraw();
     });
     container.addEventListener("pointerdown", function (ev) {
       _cancelTap();
@@ -224,7 +222,6 @@
     container.addEventListener("pointerleave", _cancelTap);
     window.addEventListener("blur", _cancelTap);
     container.addEventListener("pointerup", function (ev) {
-      _schedulePathRedraw(true);
       if (!_ddPtrStart || ev.pointerId !== _ddPtrStart.id) return;
       var tap = !_ddPtrStart.preview && !_movedPastTap(ev);
       _cancelTap();
@@ -236,327 +233,335 @@
     });
   }
 
-  var _famSearchBound = false;
-  var _picker = null;
-  function _sizeTargetEl() {
-    return (DRILLDOWN && _outerWrap) ? _outerWrap : _container;
-  }
-  function _pathOverlay() {
-    return document.getElementById(CONTAINER_ID + "-path-overlay");
-  }
-  // Track pans, zooms and their easing without continually polling an idle chart.
-  function _schedulePathRedraw(layoutChanged) {
-    if (!_visible || !_inFamilyMode || !_lastAppliedFamilyTip) return;
-    if (layoutChanged === true) _pathDirty = true;
-    _redrawUntil = performance.now() + 350;
-    if (_pathFrame) return;
-    _pathFrame = requestAnimationFrame(function draw(now) {
-      if (!_visible) { _pathFrame = 0; return; }
-      if (_pathDirty) {
-        // Resizing or expanding a clade can replace the layout's node objects.
-        var leaf = _findLeafNodeForTip(_lastAppliedFamilyTip);
-        _pathPoints = leaf ? _worldPathAlongBranches(_chainRootToLeaf(leaf)) : [];
-        _pathDirty = false;
-        if (!_pathPoints.length) _clearPathOverlay();
-      }
-      _drawPathOverlay();
-      _pathFrame = now < _redrawUntil ? requestAnimationFrame(draw) : 0;
-    });
-  }
-  function _clearPathOverlay() {
-    var c = _pathOverlay();
-    if (!c) return;
-    var ctx = c.getContext("2d");
-    if (ctx) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, c.width, c.height);
-    }
-  }
-  function _resizePathOverlay() {
-    var c = _pathOverlay();
-    if (!c || !_visible) return;
-    var w = Math.max(1, Math.round(_treeWidth * _pixelRatio));
-    var h = Math.max(1, Math.round(HEIGHT * _pixelRatio));
-    if (c.width !== w) c.width = w;
-    if (c.height !== h) c.height = h;
-  }
-  function _projectPhyloXY(tree, x, y) {
-    if (!tree || typeof tree.projectPoint !== "function") return null;
-    try {
-      var p = tree.projectPoint([x, y]);
-      return (p && p.length >= 2) ? [p[0], p[1]] : null;
-    } catch (e2) { return null; }
-  }
-  function _shortAngleDelta(a0, a1) {
-    var d = a1 - a0;
-    while (d > Math.PI) d -= 2 * Math.PI;
-    while (d < -Math.PI) d += 2 * Math.PI;
-    return d;
-  }
-  function _dedupePts2D(pts, eps) {
-    eps = eps || 0.45;
-    var out = [];
-    for (var i = 0; i < pts.length; i++) {
-      var q = pts[i];
-      if (!q) continue;
-      if (!out.length) { out.push(q); continue; }
-      var p = out[out.length - 1];
-      if (Math.hypot(q[0] - p[0], q[1] - p[1]) > eps) out.push(q);
-    }
-    return out;
+  function _leaf(graph, tip) {
+    if (!tip || !graph) return null;
+    // Phylocanvas replaces the label with the styled display name. The ID
+    // retains the Newick name even when the label includes the English name.
+    var key = tip.replace(/ /g, "_");
+    return graph.ids?.[key] || graph.ids?.[tip] ||
+      graph.leaves.find(node => String(node.id || node.label).replace(/ /g, "_") === key);
   }
 
-  function _treeTypeIs(name) {
-    var TT = window.phylocanvas && window.phylocanvas.TreeTypes;
-    var tt = null;
-    try {
-      if (_currentTree && _currentTree.props && _currentTree.props.type != null)
-        tt = _currentTree.props.type;
-      else if (_currentTree && _currentTree.getTreeType)
-        tt = _currentTree.getTreeType();
-    } catch (e0) {}
-    if (tt == null) return false;
-    if (TT) {
-      if (name === "Circular"   && tt === TT.Circular) return true;
-      if (name === "Rectangular" && tt === TT.Rectangular) return true;
-      if (name === "Hierarchical" && tt === TT.Hierarchical) return true;
-      if (name === "Radial"     && tt === TT.Radial) return true;
-      if (name === "Diagonal"   && tt === TT.Diagonal) return true;
-    }
-    var codes = { Circular: "cr", Rectangular: "rc", Hierarchical: "hr", Radial: "rd", Diagonal: "dg" };
-    return tt === codes[name];
-  }
-  function _nodeAngleRad(n, rx, ry) {
-    if (!n) return null;
-    if (n.angle != null && isFinite(n.angle)) return n.angle;
-    if (rx == null || ry == null) return null;
-    return Math.atan2(n.y - ry, n.x - rx);
+  function _clearPath() {
+    var ctx = _overlay.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, _overlay.width, _overlay.height);
   }
 
-  function _circInnerJunction(n, p, rx, ry) {
-    var ix = n.cx, iy = n.cy;
-    if (ix != null && iy != null && isFinite(ix) && isFinite(iy)) {
-      if (Math.hypot(ix - rx, iy - ry) > 1e-4) return [ix, iy];
+  // Paint only after deck.gl draws the tree. During wheel zoom Phylocanvas
+  // temporarily freezes its label scale, so tree.projectPoint() can differ
+  // from the actual WebGL viewport even after pointer events have stopped.
+  function _drawPath(tree) {
+    if (tree !== _currentTree || !_visible || !_activeTip) return;
+    var canvas = tree.deck.canvas;
+    var viewport = tree.deck.getViewports?.()[0];
+    var graph = tree.getGraphAfterLayout();
+    var leaf = _leaf(graph, _activeTip);
+    _clearPath();
+    if (!leaf || leaf.isHidden) return;
+    if (!viewport) {
+      // Older versions of deck.gl do not expose the viewport list.
+      var scale = 2 ** tree.getView().zoom;
+      viewport = {
+        width: _treeWidth, height: HEIGHT,
+        project: xy => tree.projectPoint(xy, scale)
+      };
     }
-    var na = _nodeAngleRad(n, rx, ry);
-    if (!p || na == null) return null;
-    var pr = Math.hypot(p.x - rx, p.y - ry);
-    if (pr < 1e-4) return [rx, ry];
-    return [rx + pr * Math.cos(na), ry + pr * Math.sin(na)];
-  }
+    var box = canvas.getBoundingClientRect();
+    var bounds = _overlay.getBoundingClientRect();
+    if (!box.width || !box.height || !bounds.width || !bounds.height ||
+        !viewport.width || !viewport.height) return;
 
-  function _worldPathAlongBranches(chain) {
-    if (!chain || chain.length < 2)
-      return chain && chain.length ? [[chain[0].x, chain[0].y]] : [];
-    var g = null;
-    try {
-      if (_currentTree && _currentTree.getGraphAfterLayout)
-        g = _currentTree.getGraphAfterLayout();
-    } catch (e1) { g = null; }
-    var root = g && g.root;
-    var rx = root ? root.x : 0, ry = root ? root.y : 0;
-
-    if (_treeTypeIs("Rectangular")) {
-      var pr = [];
-      for (var ir = 1; ir < chain.length; ir++) {
-        var pa = chain[ir - 1], ch = chain[ir];
-        if (!pr.length) pr.push([pa.x, pa.y]);
-        pr.push([pa.x, ch.y]);
-        pr.push([ch.x, ch.y]);
-      }
-      return _dedupePts2D(pr, 0.35);
-    }
-
-    if (_treeTypeIs("Hierarchical")) {
-      var ph = [];
-      for (var ih = 1; ih < chain.length; ih++) {
-        var pap = chain[ih - 1], chh = chain[ih];
-        if (!ph.length) ph.push([pap.x, pap.y]);
-        ph.push([chh.x, pap.y]);
-        ph.push([chh.x, chh.y]);
-      }
-      return _dedupePts2D(ph, 0.35);
-    }
-
-    if (_treeTypeIs("Circular") && root) {
-      var leaf = chain[chain.length - 1];
-      var acc = [];
-      var n = leaf;
-      while (n.parent) {
-        var p = n.parent;
-        acc.push([n.x, n.y]);
-        var ij = _circInnerJunction(n, p, rx, ry);
-        if (!ij) { n = p; continue; }
-        var ix = ij[0], iy = ij[1];
-        var innerR = Math.hypot(ix - rx, iy - ry);
-        if (innerR > 1e-4) {
-          acc.push([ix, iy]);
-          var prx = p.x - rx, pry = p.y - ry;
-          var a0 = Math.atan2(iy - ry, ix - rx);
-          var pa = _nodeAngleRad(p, rx, ry);
-          var a1 = (Math.abs(prx) + Math.abs(pry) < 1e-4)
-            ? a0
-            : (pa != null ? pa : Math.atan2(pry, prx));
-          var d = _shortAngleDelta(a0, a1);
-          if (Math.abs(d) > 2e-3) {
-            var segs = Math.max(10, Math.min(96, Math.ceil(Math.abs(d) / (Math.PI / 32))));
-            for (var s = 1; s <= segs; s++) {
-              var t = s / segs;
-              var a = a0 + d * t;
-              acc.push([rx + innerR * Math.cos(a), ry + innerR * Math.sin(a)]);
-            }
-          }
-        }
-        n = p;
-      }
-      acc.reverse();
-      return _dedupePts2D(acc, 0.12);
-    }
-
-    if (_treeTypeIs("Radial") || _treeTypeIs("Diagonal")) {
-      var pr2 = [];
-      for (var ir2 = 0; ir2 < chain.length; ir2++) {
-        var nd = chain[ir2];
-        pr2.push([nd.x, nd.y]);
-      }
-      return _dedupePts2D(pr2, 0.2);
-    }
-
-    return _dedupePts2D(
-      chain.map(function (n) { return [n.x, n.y]; }),
-      0.2
-    );
-  }
-  function _drawPathOverlay() {
-    var c = _pathOverlay();
-    if (!c || !_currentTree || !_pathPoints.length) return;
-    var ctx = c.getContext("2d");
-    if (!ctx) return;
-    ctx.setTransform(c.width / _treeWidth, 0, 0, c.height / HEIGHT, 0, 0);
-    ctx.clearRect(0, 0, _treeWidth, HEIGHT);
+    // Map the *rendered* canvas rectangle into the high-DPI overlay, including
+    // frames where the iframe width has changed but the GL surface hasn't.
+    var ctx = _overlay.getContext("2d");
+    var sx = _overlay.width / bounds.width, sy = _overlay.height / bounds.height;
+    ctx.setTransform(sx * box.width / viewport.width, 0, 0, sy * box.height / viewport.height,
+                     sx * (box.left - bounds.left), sy * (box.top - bounds.top));
+    function point(node) { return viewport.project([node.x, node.y, 0]); }
+    var root = point(graph.root);
+    var end = point(leaf);
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    var wPts = _pathPoints;
     ctx.beginPath();
-    var first = true;
-    for (var i = 0; i < wPts.length; i++) {
-      var ppt = _projectPhyloXY(_currentTree, wPts[i][0], wPts[i][1]);
-      if (!ppt) continue;
-      if (first) { ctx.moveTo(ppt[0], ppt[1]); first = false; }
-      else ctx.lineTo(ppt[0], ppt[1]);
-    }
-    if (!first) {
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 6;
-      ctx.stroke();
-      ctx.strokeStyle = "#08776f";
-      ctx.lineWidth = 4;
-      ctx.stroke();
-    }
-  }
-  function _clearFamilyPathHighlight() {
-    cancelAnimationFrame(_pathFrame);
-    _pathFrame = 0;
-    _pathPoints = [];
-    _pathDirty = false;
-    _clearPathOverlay();
-  }
-  function _findLeafNodeForTip(tip) {
-    if (!_currentTree || !tip) return null;
-
-    var g = null;
-    try {
-      if (typeof _currentTree.getGraphAfterLayout === "function")
-        g = _currentTree.getGraphAfterLayout();
-    } catch (e1) { g = null; }
-    if (!g || !g.leaves) return null;
-    var want = String(tip).trim();
-    var wantLo = want.toLowerCase();
-    var wantUs = want.replace(/ /g, "_");
-    var wantUsLo = wantUs.toLowerCase();
-    for (var i = 0; i < g.leaves.length; i++) {
-      var L = g.leaves[i];
-      if (!L) continue;
-      var lab = L.label != null ? String(L.label) : "";
-      var labUs = lab.replace(/ /g, "_");
-      if (lab === want || labUs === wantUs) return L;
-      if (lab.toLowerCase() === wantLo || labUs.toLowerCase() === wantUsLo) return L;
-    }
-    return null;
-  }
-  function _chainRootToLeaf(leaf) {
-    var ch = [];
-    for (var n = leaf; n; n = n.parent) ch.push(n);
-    ch.reverse();
-    return ch;
-  }
-  function _applyFamilyTip(tip) {
-    if (!DRILLDOWN || !_inFamilyMode) return;
-    _cancelDrilldown();
-    _clearFamilyPathHighlight();
-    _lastAppliedFamilyTip = tip || "";
-    var leaf = _findLeafNodeForTip(tip);
-    try {
-      _currentTree.setProps({
-        selectedIds: leaf ? [leaf.id] : [],
-        highlightColour: leaf ? [8, 119, 111, 255] : DEF_HI_COL,
-        haloWidth: leaf ? 6 : DEF_HALO_W,
-        haloRadius: leaf ? 16 : DEF_HALO_R,
-      });
-    } catch (e) {}
-    _schedulePathRedraw(true);
-  }
-  function _bindFamilySearch() {
-    if (!DRILLDOWN || _famSearchBound) return;
-    _famSearchBound = true;
-    var ALL_KEY = "All families";
-    var input = document.getElementById(CONTAINER_ID + "-fam-search");
-    var panel = document.getElementById(CONTAINER_ID + "-fam-suggest");
-    if (!input || !panel) return;
-    var btnAll = document.getElementById(CONTAINER_ID + "-fam-search-all");
-    var btnUndo = document.getElementById(CONTAINER_ID + "-fam-search-undo");
-
-    var payload = Object.create(null);
-    payload[ALL_KEY] = "";
-    Object.keys(META).sort().forEach(function (tip) {
-      payload[tip + " (" + META[tip].family_english + ")"] = tip;
-    });
-    // Keep only confirmed labels in the history, never partial searches.
-    var _famNavHistory = [];
-    var committedLabel = "";
-    function commit(lbl) {
-      committedLabel = lbl;
-      _picker.setValue(lbl);
-      _applyFamilyTip(payload[lbl] || "");
-      if (btnUndo) btnUndo.disabled = !_famNavHistory.length;
-    }
-    function selectAndApply(lbl) {
-      if (committedLabel !== lbl) {
-        _famNavHistory.push(committedLabel);
-        if (_famNavHistory.length > 24) _famNavHistory.shift();
+    ctx.moveTo(end[0], end[1]);
+    for (var n = leaf; n.parent; n = n.parent) {
+      var p = point(n.parent);
+      if (!_inFamilyMode) {
+        ctx.lineTo(p[0], point(n)[1]);
+      } else {
+        // Use the very same radial junctions and arc centre as the edges.
+        var joint = viewport.project([n.cx, n.cy, 0]);
+        ctx.lineTo(joint[0], joint[1]);
+        var radius = Math.hypot(joint[0] - root[0], joint[1] - root[1]);
+        if (radius > 0.01) {
+          var start = Math.atan2(joint[1] - root[1], joint[0] - root[0]);
+          var finish = Math.atan2(p[1] - root[1], p[0] - root[0]);
+          ctx.arc(root[0], root[1], radius, start, finish, Math.sin(finish - start) < 0);
+        }
       }
-      commit(lbl);
+      ctx.lineTo(p[0], p[1]);
     }
-    function undoFamilySearchSelection() {
-      if (!_famNavHistory.length) return false;
-      commit(_famNavHistory.pop());
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 6;
+    ctx.stroke();
+    ctx.strokeStyle = "#08776f";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+  }
+
+  // A resize can put a selected leaf outside a zoomed view. Move just enough
+  // to reveal the leaf without resetting the user's zoom or blocking a pan.
+  function _keepTipVisible() {
+    if (!_activeTip) return;
+    var tree = _currentTree;
+    var leaf = _leaf(tree.getGraphAfterLayout(), _activeTip);
+    if (!leaf || leaf.isHidden) return;
+    var scale = 2 ** tree.getView().zoom;
+    var pos = tree.projectPoint([leaf.x, leaf.y], scale);
+    var pad = Math.min(24, _treeWidth / 2);
+    var dx = Math.max(pad, Math.min(_treeWidth - pad, pos[0])) - pos[0];
+    var dy = Math.max(pad, Math.min(HEIGHT - pad, pos[1])) - pos[1];
+    if (dx || dy) {
+      var centre = tree.props.centre || [0.5, 0.5];
+      tree.setProps({centre: [centre[0] + dx / (_treeWidth * scale), centre[1] + dy / (HEIGHT * scale)]});
+    }
+  }
+
+  function _selectTip(tip) {
+    var tree = _currentTree;
+    var leaf = _leaf(tree.getGraphAfterLayout(), tip);
+    _activeTip = leaf ? tip : "";
+    _clearPath();
+    // Expand a collapsed ancestor so search results are always reachable.
+    if (leaf?.isHidden) {
+      var parents = new Set();
+      for (var p = leaf.parent; p; p = p.parent) parents.add(p.id);
+      tree.setProps({collapsedIds: (tree.props.collapsedIds || []).filter(id => !parents.has(id))});
+    }
+    var props = {
+      selectedIds: leaf ? [leaf.id] : [],
+      highlightColour: leaf ? [8, 119, 111, 255] : DEF_HI_COL,
+      haloWidth: leaf ? (_inFamilyMode ? 5 : 3) : DEF_HALO_W,
+      haloRadius: leaf ? (_inFamilyMode ? 13 : 8) : DEF_HALO_R
+    };
+    if (!_inFamilyMode && leaf) {
+      // Increase only row spacing. Horizontal zoom would lose the labels.
+      var graph = tree.getGraphAfterLayout();
+      var step = Math.max(1, tree.getDrawingArea().height / graph.root.visibleLeaves);
+      var stepZoom = Math.max(0, Math.log2(24 / step));
+      tree.setProps({stepZoom, branchZoom: 0, zoom: 0, fixedScale: null, centre: [0.5, 0.5]});
+      leaf = _leaf(tree.getGraphAfterLayout(), tip);
+      var projected = tree.projectPoint([leaf.x, leaf.y]);
+      props.centre = [0.5, 0.5 + (HEIGHT / 2 - projected[1]) / HEIGHT];
+    }
+    tree.setProps(props);
+    _keepTipVisible();
+    // A second selection of the same leaf need not trigger a WebGL redraw.
+    tree.deck.redraw(true);
+  }
+
+  function _bindFamilySearch() {
+    const wrap = document.getElementById(CONTAINER_ID + "-fam-search-wrap");
+    const input = document.getElementById(CONTAINER_ID + "-fam-search");
+    const panel = document.getElementById(CONTAINER_ID + "-fam-suggest");
+    const all = document.getElementById(CONTAINER_ID + "-fam-search-all");
+    const undo = document.getElementById(CONTAINER_ID + "-fam-search-undo");
+    const title = document.getElementById(CONTAINER_ID + "-dd-title");
+    const back = document.getElementById(CONTAINER_ID + "-dd-back");
+    const familyPlaceholder = input.placeholder;
+    const familyTips = new Set(_currentTree.getGraphAfterLayout().leaves.map(leaf => leaf.id));
+    const familyLabels = new Map(Object.keys(META).map(id => [familyLabel(id), id]));
+    const status = document.createElement("div");
+    status.setAttribute("role", "status");
+    status.className = "phylo-status";
+    _outerWrap.append(status);
+    title.setAttribute("aria-live", "polite");
+
+    // Keep the existing search field, help text and keyboard controls in both views.
+    const label = wrap.querySelector("label");
+    const hint = label.querySelector("span");
+    const modes = document.createElement("div");
+    modes.className = "phylo-search-modes";
+    modes.setAttribute("role", "group");
+    modes.setAttribute("aria-label", "Search by");
+    const familyButton = document.createElement("button");
+    const speciesButton = document.createElement("button");
+    familyButton.type = speciesButton.type = "button";
+    familyButton.textContent = "Family";
+    speciesButton.textContent = "Species";
+    modes.append(familyButton, speciesButton);
+    label.replaceChildren(hint);
+    label.before(modes);
+    undo.setAttribute("aria-label", "Undo last selection");
+
+    let species = null, speciesNames, loading = false, bySpecies = false;
+    let current = {family: "", label: "", detail: false};
+    const history = [];
+    function familyLabel(id) {
+      return id ? id + " (" + META[id].family_english + ")" : "";
+    }
+    function displayValue() {
+      if (bySpecies) return current.name ? current.label : "";
+      return current.name ? familyLabel(current.family) : current.label;
+    }
+
+    async function loadSpecies() {
+      if (loading || species) return;
+      loading = true;
+      try {
+        const response = await fetch("/assets/data-science/avilist/phylogeny/species_index.json");
+        if (!response.ok) throw new Error(response.status);
+        const index = await response.json();
+        const rows = new Map();
+        for (const [family, labels] of Object.entries(index)) {
+          for (const label of labels) {
+            const split = label.indexOf(" (");
+            const name = label.slice(0, split);
+            const common = label.slice(split + 2, -1);
+            rows.set(common + " (" + name + ")", {family, name});
+          }
+        }
+        species = rows;
+        speciesNames = [...rows.keys()].sort((a, b) => a.localeCompare(b));
+        if (bySpecies) picker.setSpeciesMode(true, null, speciesNames);
+      } catch (error) {
+        if (bySpecies) picker.setSpeciesMode(true, null, null, "Couldn’t load species. Select Species to retry.");
+      } finally {
+        loading = false;
+      }
+    }
+    function setMode(enabled, focus) {
+      bySpecies = enabled;
+      familyButton.setAttribute("aria-pressed", String(!enabled));
+      speciesButton.setAttribute("aria-pressed", String(enabled));
+      input.setAttribute("aria-label", enabled ? "Species" : "Family");
+      panel.setAttribute("aria-label", enabled ? "Species suggestions" : "Family suggestions");
+      input.placeholder = enabled ? "Common or scientific name" : familyPlaceholder;
+      picker.setSpeciesMode(enabled, displayValue(), speciesNames, enabled && !species ? "Loading species…" : "");
+      if (enabled) loadSpecies();
+      if (focus) input.focus({preventScroll: true});
+    }
+    function changeMode(enabled) {
+      _cancelDrilldown();
+      setMode(enabled, true);
+    }
+    familyButton.addEventListener("click", () => changeMode(false));
+    speciesButton.addEventListener("click", () => changeMode(true));
+
+    async function apply(next, isUndo = false) {
+      _cancelDrilldown();
+      picker.close();
+      _hideTip();
+      _cancelTap();
+      status.textContent = "";
+      // Don't advance history until the new subtree has arrived. A later
+      // search, Undo, or Back supersedes any outstanding request.
+      if (next.detail && (_inFamilyMode || next.family !== current.family)) {
+        const request = _pendingFamily = new AbortController();
+        _outerWrap.setAttribute("aria-busy", "true");
+        let payload;
+        try {
+          const response = await fetch(DD_URL_BASE + encodeURIComponent(next.family) + ".json", {signal: request.signal});
+          if (!response.ok) throw new Error(response.status);
+          payload = await response.json();
+          if (!payload.newick || !payload.meta) throw new Error("Invalid subtree");
+        } catch (error) {
+          if (!request.signal.aborted) status.textContent = "Couldn’t load this family. Please try again.";
+          return;
+        } finally {
+          if (_pendingFamily === request) {
+            _pendingFamily = null;
+            _outerWrap.removeAttribute("aria-busy");
+          }
+        }
+        if (request.signal.aborted) return;
+        // One source tip contains a quoted author citation instead of the
+        // scientific ID. Normalize that label without changing the topology.
+        const newick = payload.newick.replace("'Bernieria madagascariensis (Gmelin, 1789)", "Bernieria_madagascariensis");
+        if (next.name && familyTips.has(next.family) && !newick.includes(next.name.replace(/ /g, "_"))) {
+          next = {...next, detail: false};
+        } else {
+          _replaceTree(newick, payload.meta, false);
+          title.textContent = next.family + " — " + payload.n_species + " species | " + payload.n_genera + " genera";
+        }
+      }
+      // The checklist includes species and even a few entire families that
+      // have no matching tip. Never infer a placement from a similar name.
+      if (next.detail && next.name && !_leaf(_currentTree.getGraphAfterLayout(), next.name)) {
+        if (familyTips.has(next.family)) next = {...next, detail: false};
+        else {
+          _currentTree.fitInCanvas();
+          status.textContent = "No individual branch for this species. Showing other species in " + next.family + ".";
+        }
+      } else if (next.detail && !next.name && !familyTips.has(next.family)) {
+        status.textContent = "No branch in the family tree. Showing species in " + next.family + ".";
+      }
+      if (!next.detail) {
+        if (!_inFamilyMode) _replaceTree(NEWICK, META, true);
+        title.textContent = DD_FAM_TITLE;
+        if (next.name) status.textContent = "No individual branch for this species. Showing " + familyLabel(next.family) + ".";
+      }
+      back.hidden = !next.detail;
+      if (isUndo) history.pop();
+      else if (next.label !== current.label || next.detail !== current.detail) {
+        history.push(current);
+        if (history.length > 24) history.shift();
+      }
+      current = next;
+      undo.disabled = !history.length;
+      setMode(!!next.name, false);
+      if (!next.family) _currentTree.fitInCanvas();
+      _selectTip(next.detail ? next.name : next.family);
+    }
+    function familySelection(family, detail = false) {
+      return {family, label: family ? familyLabel(family) : "All families",
+        detail: detail || (!!family && !familyTips.has(family))};
+    }
+    _enterFamily = family => apply(familySelection(family, true));
+    function select(label) {
+      if (!bySpecies) apply(familySelection(familyLabels.get(label) || ""));
+      else if (species?.has(label)) apply({...species.get(label), label, detail: true});
+    }
+    function undoSelection() {
+      if (!history.length) return false;
+      apply(history[history.length - 1], true);
       return true;
     }
+    function returnToFamily(focus) {
+      apply(familySelection(familyTips.has(current.family) ? current.family : ""));
+      if (focus) {
+        input.focus({preventScroll: true});
+        picker.close();
+      }
+    }
+
     input.addEventListener("input", _cancelDrilldown);
-    input.addEventListener("keydown", function (ev) {
-      // A second Enter opens the selected family without a precise canvas click.
-      if (ev.key === "Enter" && !ev.isComposing && input.getAttribute("aria-expanded") === "false" &&
-          _lastAppliedFamilyTip && input.value === committedLabel) {
-        ev.preventDefault();
-        if (!ev.repeat) _enterFamily(_lastAppliedFamilyTip, true);
+    input.addEventListener("keydown", event => {
+      if (event.isComposing) return;
+      if (event.key === "Escape" && input.getAttribute("aria-expanded") === "true") {
+        event.stopPropagation();
+        _cancelDrilldown();
+      }
+      // A second Enter opens a selected family without a precise canvas click.
+      if (event.key === "Enter" && !bySpecies && _inFamilyMode && current.family &&
+          input.getAttribute("aria-expanded") === "false" && input.value === displayValue()) {
+        event.preventDefault();
+        if (!event.repeat) _enterFamily(current.family);
       }
     });
-    _picker = bindFamilyPicker(input, panel, Object.keys(payload), selectAndApply, undoFamilySearchSelection);
-    if (btnAll) btnAll.addEventListener("click", function () { selectAndApply(ALL_KEY); });
-    if (btnUndo) {
-      btnUndo.disabled = true;
-      btnUndo.addEventListener("click", undoFamilySearchSelection);
-    }
+    const picker = bindFamilyPicker(input, panel, [...familyLabels.keys()], select, undoSelection);
+    setMode(false, false);
+    all.addEventListener("click", () => apply(familySelection("")));
+    undo.disabled = true;
+    undo.addEventListener("click", undoSelection);
+    back.addEventListener("click", ev => returnToFamily(ev.detail === 0));
+    document.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      _hideTip();
+      if (_pendingFamily) _cancelDrilldown();
+      else if (!_inFamilyMode) returnToFamily(true);
+    });
   }
 
   function _makeTree(newick, meta, treeType, showLeafLabels) {
@@ -581,7 +586,24 @@
       props.shapeBorderWidth = 3;
       props.shapeBorderAlpha = 1;
     }
-    return new window.phylocanvas.PhylocanvasGL(_container, props);
+    if (_currentTree) {
+      // Reuse the WebGL context and discard state that belongs to the old source.
+      _currentTree.setProps({
+        ...props, collapsedIds: [], rotatedIds: [], selectedIds: [], rootId: null,
+        highlightedId: null, showShapeBorders: ringInner, centre: [0.5, 0.5],
+        branchZoom: 0, stepZoom: 0, zoom: 0, fixedScale: null
+      });
+      return _currentTree;
+    }
+    var tree = new window.phylocanvas.PhylocanvasGL(_container, props);
+    var afterRender = tree.deck.props.onAfterRender;
+    tree.deck.setProps({
+      onAfterRender: function (info) {
+        if (afterRender) afterRender(info);
+        _drawPath(tree);
+      }
+    });
+    return tree;
   }
 
   function _cancelDrilldown() {
@@ -591,107 +613,25 @@
     _outerWrap.removeAttribute("aria-busy");
   }
 
-  async function _enterFamily(family, fromKeyboard) {
-    // Leave the current tree and its controls usable until the requested data arrives.
-    _cancelDrilldown();
-    var request = _pendingFamily = new AbortController();
-    _outerWrap.setAttribute("aria-busy", "true");
-    var payload;
-    try {
-      var response = await fetch(DD_URL_BASE + encodeURIComponent(family) + ".json", { signal: request.signal });
-      if (!response.ok) throw new Error(response.status);
-      payload = await response.json();
-      if (request.signal.aborted || !payload || !payload.newick) return;
-    } catch (error) {
-      if (!request.signal.aborted) console.error("[phylo] Failed to load", family, error);
-      return;
-    } finally {
-      if (_pendingFamily === request) {
-        _pendingFamily = null;
-        _outerWrap.removeAttribute("aria-busy");
-      }
-    }
-    _clearFamilyPathHighlight();
-    _cancelTap();
-    try { _currentTree.destroy(); } catch (e) {}
-    _activeMeta = payload.meta || {};
-    _currentTree = _makeTree(payload.newick, _activeMeta, DD_SP_TYPE, true);
-    _inFamilyMode = false;
-    document.getElementById(CONTAINER_ID + "-fam-search-wrap").style.display = "none";
-    var titleEl = document.getElementById(CONTAINER_ID + "-dd-title");
-    var nSp = payload.n_species || 0, nGe = payload.n_genera || 0;
-    titleEl.textContent = family + " — " + nSp + " species | " + nGe + " genera";
-    var backEl = document.getElementById(CONTAINER_ID + "-dd-back");
-    backEl.hidden = false;
-    if (fromKeyboard) backEl.focus({ preventScroll: true });
-    _hideTip();
-    _resizePathOverlay();
-  }
-
-  function _enterFamilyTree(fromKeyboard) {
-    _cancelTap();
-    try { _currentTree.destroy(); } catch (e) {}
-    _activeMeta  = META;
-    _currentTree = _makeTree(NEWICK, META, "Circular", !FAMILY_HOVER);
-    _inFamilyMode = true;
-    var titleEl = document.getElementById(CONTAINER_ID + "-dd-title");
-    if (titleEl) titleEl.textContent = DD_FAM_TITLE;
-    var backEl = document.getElementById(CONTAINER_ID + "-dd-back");
-    if (backEl) backEl.hidden = true;
-    _hideTip();
-    var fw1 = document.getElementById(CONTAINER_ID + "-fam-search-wrap");
-    if (fw1) fw1.style.display = "";
-    _resizePathOverlay();
-    _applyFamilyTip(_lastAppliedFamilyTip);
-    if (fromKeyboard && _picker) {
-      document.getElementById(CONTAINER_ID + "-fam-search").focus({ preventScroll: true });
-      _picker.close();
-    }
+  function _replaceTree(newick, meta, familyMode) {
+    _activeTip = "";
+    _clearPath();
+    _activeMeta = meta;
+    _inFamilyMode = familyMode;
+    _currentTree = _makeTree(newick, meta, familyMode ? "Circular" : DD_SP_TYPE, !familyMode || !FAMILY_HOVER);
   }
 
   function renderTree() {
     try {
-      if (DRILLDOWN) {
-        _outerWrap = document.getElementById(CONTAINER_ID);
-        _container = document.getElementById(CONTAINER_ID + "-pc");
-        if (!_outerWrap || !_container) {
-          console.error("[phylo] Missing drilldown tree mount:", CONTAINER_ID);
-          return;
-        }
-      } else {
-        _outerWrap = null;
-        _container = document.getElementById(CONTAINER_ID);
-        if (!_container) {
-          console.error("[phylo] Missing container:", CONTAINER_ID);
-          return;
-        }
-      }
-
-      if (!window.phylocanvas || !window.phylocanvas.PhylocanvasGL) {
-        console.error("[phylo] Phylocanvas.gl not loaded");
-        return;
-      }
-
-      _bindResize(_sizeTargetEl(), function () {
-        _activeMeta  = META;
-        _currentTree = _makeTree(NEWICK, META, "Circular", !FAMILY_HOVER);
-        _inFamilyMode = true;
-        if (FAMILY_HOVER || DRILLDOWN) _bindHover(_container);
-        if (DRILLDOWN) {
-          _bindFamilySearch();
-          _bindDrilldown(_container);
-          document.getElementById(CONTAINER_ID + "-dd-title").setAttribute("aria-live", "polite");
-          var backEl = document.getElementById(CONTAINER_ID + "-dd-back");
-          if (backEl) {
-            backEl.addEventListener("click", function (ev) { _enterFamilyTree(ev.detail === 0); });
-          }
-          document.addEventListener("keydown", function (ev) {
-            if (ev.key !== "Escape" || ev.isComposing) return;
-            _hideTip();
-            _cancelDrilldown();
-            if (!_inFamilyMode) _enterFamilyTree(true);
-          });
-        }
+      _outerWrap = document.getElementById(CONTAINER_ID);
+      _container = document.getElementById(CONTAINER_ID + "-pc");
+      _overlay = document.getElementById(CONTAINER_ID + "-path-overlay");
+      _overlay.setAttribute("aria-hidden", "true");
+      _bindResize(_outerWrap, function () {
+        _replaceTree(NEWICK, META, true);
+        _bindHover(_container);
+        _bindFamilySearch();
+        _bindDrilldown(_container);
       });
     } catch (err) {
       console.error("[phylo] Phylocanvas render error:", err);

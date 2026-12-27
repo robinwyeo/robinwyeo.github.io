@@ -172,3 +172,62 @@ button.picker-clear {
   /* Let long names use the full picker width, even beside the undo controls. */
   .phylo-family-picker [role="listbox"] { width: calc(96vw - 10px); box-sizing: border-box; }
 }
+
+/* Evolution tree only. Keep both modes within the existing plot frame. */
+#avilist-fam-tree { overflow: hidden; }
+.phylo-family-picker {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px 10px;
+  align-items: center;
+}
+.phylo-family-picker label {
+  margin-bottom: 0 !important;
+  line-height: 1.35;
+}
+.phylo-family-picker > div:last-child { grid-column: 1 / -1; }
+.phylo-family-picker [role="combobox"] { padding-right: 10px !important; }
+.phylo-search-modes {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  background: #eef3f6;
+  border-radius: 8px;
+  justify-self: start;
+}
+.phylo-search-modes button {
+  padding: 7px 12px;
+  font: 600 13px/1.4 system-ui, sans-serif;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+.phylo-search-modes button[aria-pressed="true"],
+.phylo-search-modes button[aria-pressed="true"]:hover {
+  color: white !important;
+  background: var(--teal) !important;
+}
+.phylo-search-modes button:focus-visible { position: relative; }
+.phylo-status:not(:empty) {
+  position: absolute;
+  z-index: 4;
+  top: 6px;
+  left: 6px;
+  max-width: calc(100% - 36px);
+  padding: 8px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  color: var(--ink);
+  background: #f4faf9;
+  font: 13px/1.4 system-ui, sans-serif;
+  pointer-events: none;
+}
+@media (max-width: 500px) {
+  .phylo-family-picker { grid-template-columns: 1fr; }
+  .phylo-family-picker label { font-size: 12px !important; }
+  .phylo-search-modes { width: 100%; box-sizing: border-box; }
+  .phylo-search-modes button { flex: 1; }
+}
+@media (forced-colors: active) {
+  .phylo-search-modes button[aria-pressed="true"] { outline: 2px solid Highlight; }
+}
